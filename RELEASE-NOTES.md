@@ -1,4 +1,4 @@
-# Ubuntu 26.04 Public Image — v1.1
+# Ubuntu 26.04 Public Image — v1.2
 
 A ready-to-boot Ubuntu 26.04 LTS desktop, tuned for speed rather than for
 caution. It holds no user accounts and no personal data: you create your own
@@ -34,16 +34,16 @@ Ubuntu release, and is not endorsed by Canonical (Ubuntu is their trademark).
 
 | File | |
 |---|---|
-| `Ubuntu-26-Public-v1.1.img.xz` | the image to write to a disk, 7.6 GB compressed (24 GiB written) |
-| `Ubuntu-26-Public-v1.1.vdi.xz` | the same system as a VirtualBox disk, 7.6 GB compressed, to try it in a virtual machine first ([below](#trying-it-in-virtualbox)) |
+| `Ubuntu-26-Public-v1.2.img.xz` | the image to write to a disk, 7.6 GB compressed (24 GiB written) |
+| `Ubuntu-26-Public-v1.2.vdi.xz` | the same system as a VirtualBox disk, 7.6 GB compressed, to try it in a virtual machine first ([below](#trying-it-in-virtualbox)) |
 | `*.sha256` | a checksum for each |
 
 You need only one of the two. Check the download before using it, by
 comparing the hash these commands print with the one in its `.sha256` file:
-- **Linux:** `sha256sum -c --ignore-missing Ubuntu-26-Public-v1.1.*.sha256`
+- **Linux:** `sha256sum -c --ignore-missing Ubuntu-26-Public-v1.2.*.sha256`
   checks every file you downloaded and does the comparing for you;
-- **macOS:** `shasum -a 256 Ubuntu-26-Public-v1.1.*.xz`;
-- **Windows:** `certutil -hashfile Ubuntu-26-Public-v1.1.img.xz SHA256` (or the
+- **macOS:** `shasum -a 256 Ubuntu-26-Public-v1.2.*.xz`;
+- **Windows:** `certutil -hashfile Ubuntu-26-Public-v1.2.img.xz SHA256` (or the
   `.vdi.xz`).
 
 ## Writing the image
@@ -56,7 +56,7 @@ target is the **whole disk**, not a partition on it.
   Image…* → choose the `.img.xz` → *Start Restoring*.
 - **Linux, command line:** find the disk with `lsblk` first.
   ```bash
-  xzcat Ubuntu-26-Public-v1.1.img.xz | sudo dd of=/dev/sdX bs=4M conv=fsync status=progress
+  xzcat Ubuntu-26-Public-v1.2.img.xz | sudo dd of=/dev/sdX bs=4M conv=fsync status=progress
   ```
 - **Windows and macOS:** use [balenaEtcher](https://etcher.balena.io/): *Flash from
   file* → choose the `.img.xz` → *Select target* → *Flash!*
@@ -69,14 +69,14 @@ target is the **whole disk**, not a partition on it.
   faster than `/dev/diskN`.
   ```bash
   diskutil unmountDisk /dev/diskN
-  xzcat Ubuntu-26-Public-v1.1.img.xz | sudo dd of=/dev/rdiskN bs=4m
+  xzcat Ubuntu-26-Public-v1.2.img.xz | sudo dd of=/dev/rdiskN bs=4m
   ```
 
 ## Trying it in VirtualBox
 
 The `.vdi.xz` is the same system, unbooted, as a VirtualBox disk.
 1. **Decompress it first:** VirtualBox cannot read `.xz`.
-   - Linux and macOS: `xz -dk Ubuntu-26-Public-v1.1.vdi.xz`
+   - Linux and macOS: `xz -dk Ubuntu-26-Public-v1.2.vdi.xz`
    - Windows: 7-Zip → *Extract Here*
 
    The `.vdi` takes about 22 GB on disk and is a 24 GiB virtual disk.
@@ -84,7 +84,7 @@ The `.vdi.xz` is the same system, unbooted, as a VirtualBox disk.
    grows to fill it on its own, just as on a real disk. To make it 64 GiB
    (the size is in MB):
    ```bash
-   VBoxManage modifymedium disk Ubuntu-26-Public-v1.1.vdi --resize 65536
+   VBoxManage modifymedium disk Ubuntu-26-Public-v1.2.vdi --resize 65536
    ```
    In the GUI, do the same under *File → Tools → Media*: select the disk,
    set its size and click *Apply*.
@@ -204,7 +204,33 @@ Security updates install themselves (unattended-upgrades), as on stock Ubuntu.
   - LibreOffice;
   - Stellarium, the planetarium;
   - VirtualBox;
-  - the NVIDIA driver (580), which only loads on a machine with an NVIDIA card.
+  - the NVIDIA driver (580), for the cards it supports (see
+    [NVIDIA graphics cards](#nvidia-graphics-cards)).
+
+### NVIDIA graphics cards
+
+The image carries NVIDIA's own driver, version 580. It drives, roughly, the
+cards from the GeForce GTX 750 and the 900 series onwards, and the Quadro cards
+of the same generations. It does not drive older ones (the GeForce 600 and 700
+series, the GT 710 and 730, a Quadro K420), and Ubuntu 26.04 has no older
+NVIDIA driver to give them.
+
+Such a card gets the open-source `nouveau` driver instead, without your doing
+anything: at each boot the image tries NVIDIA's driver once and, when that
+fails, loads nouveau. NVIDIA's "not supported" message then appears once in the
+log of every boot, and `systemctl --failed` lists `nvidia-persistenced.service`.
+Both are the fallback at work.
+
+On such a machine you can remove NVIDIA's driver altogether, which also frees
+about 4.6 GiB:
+
+```bash
+sudo apt purge --autoremove '^nvidia-.*' '^libnvidia-.*' '^linux-modules-nvidia-.*' \
+    '^linux-objects-nvidia-.*' '^linux-signatures-nvidia-.*' '^xserver-xorg-video-nvidia-.*'
+```
+
+The fallback itself is one file, `/etc/modprobe.d/nvidia-fallback.conf`. Delete
+it to get the driver package's own behaviour back.
 
 ## Known limitations
 
@@ -213,7 +239,26 @@ Security updates install themselves (unattended-upgrades), as on stock Ubuntu.
   wrong one.
 - **The menu titles say "Portable Image".** That is cosmetic.
 
-## Changes since v1.0
+## Changes since v1.1
+
+- **Older NVIDIA cards get a graphics driver.** On a card the 580 driver does
+  not support, v1.1 loaded no graphics driver at all: the driver's package
+  blocks nouveau, and NVIDIA's own module was loaded and thrown out again about
+  once a second for as long as the machine ran. The one such machine it was
+  tried on stayed at a low-resolution text console. v1.2 falls back to nouveau
+  (see [NVIDIA graphics cards](#nvidia-graphics-cards)).
+
+  If v1.1 is already on such a machine, there is no need to download v1.2:
+  1. In the boot menu, select **GUI Portable Image** and press `e`.
+  2. Move down with the arrow keys to the line that starts with `linux`, press
+     End, and type a space followed by
+     `nomodeset module_blacklist=nvidia,nvidia_drm,nvidia_modeset,nvidia_uvm`
+  3. Press F10. The screen stays at a low resolution, and this first boot can
+     take a few minutes. Go through the setup wizard.
+  4. Open a terminal (Ctrl+F9), run the `apt purge` command from
+     [NVIDIA graphics cards](#nvidia-graphics-cards), and restart.
+
+## Changes in v1.1, since v1.0
 
 - **LibreOffice and Stellarium are included.** In v1.0 their files were left
   out, and their icons in the app grid opened nothing.

@@ -1122,6 +1122,13 @@ probe_public() {
         PUBLIC_GROW=1
     fi
 
+    # NVIDIA_FALLBACK_CONF is for a source that carries the proprietary module,
+    # as Ubuntu packages it (kernel/nvidia-NNN/) or as DKMS builds it (updates/dkms/).
+    PUBLIC_NVIDIA=0
+    if [ -n "$(find "$SRC/usr/lib/modules" -maxdepth 4 -name 'nvidia.ko*' -print -quit 2>/dev/null)" ]; then
+        PUBLIC_NVIDIA=1
+    fi
+
     public_filters_static
     for rule in ${rules[@]+"${rules[@]}"}; do
         PUBLIC_FILTERS=(--filter="$rule" "${PUBLIC_FILTERS[@]}")
@@ -1268,6 +1275,10 @@ report_public() {
         summary_row "" "WARNING: the root will stay this size on a bigger disk: the source has no growpart"
         summary_row "" "  (apt install cloud-guest-utils) or no systemd-growfs-root.service"
     fi
+    if [ "$PUBLIC_NVIDIA" = 1 ]; then
+        summary_row "" "the NVIDIA driver stays and is tried once per boot: a card it cannot drive gets nouveau"
+        summary_row "" "  instead of no display driver at all (${NVIDIA_FALLBACK_CONF#/})"
+    fi
     for row in ${PUBLIC_NETPLAN[@]+"${PUBLIC_NETPLAN[@]}"}; do
         summary_row "" "  $row -> ${row##*/}.backup (names this machine's interfaces)"
     done
@@ -1306,10 +1317,12 @@ hosts_stock() {
 #   the source's LAN map, a machine-id that makes the next boot a
 #   first boot, the netplan files naming this machine's interfaces set aside as
 #   *.yaml.backup, GNOME Initial Setup run once rather than twice (see
-#   GIS_FIRST_LOGIN_DROPIN), and the root grown to fill its disk at first boot
-#   (GROW_ROOT_UNIT). A name of its own also takes PRETTY_HOSTNAME out of
-#   /etc/machine-info, which GNOME would otherwise go on showing as the device
-#   name. Reads MNT, HOSTNAME_NEW, PUBLIC, PUBLIC_NETPLAN, PUBLIC_GROW.
+#   GIS_FIRST_LOGIN_DROPIN), nouveau for a card the source's NVIDIA driver
+#   cannot drive (NVIDIA_FALLBACK_CONF), and the root grown to fill its disk at
+#   first boot (GROW_ROOT_UNIT). A name of its own also takes PRETTY_HOSTNAME
+#   out of /etc/machine-info, which GNOME would otherwise go on showing as the
+#   device name. Reads MNT, HOSTNAME_NEW, PUBLIC, PUBLIC_NETPLAN, PUBLIC_NVIDIA,
+#   PUBLIC_GROW.
 write_identity() {
     local f
     if [ -n "$HOSTNAME_NEW" ]; then
@@ -1353,6 +1366,12 @@ write_identity() {
     sudo mkdir -p "$MNT${GIS_FIRST_LOGIN_DROPIN%/*}"
     printf '%s' "$GIS_FIRST_LOGIN_TEXT" | sudo tee "$MNT$GIS_FIRST_LOGIN_DROPIN" >/dev/null
     sudo chmod 644 "$MNT$GIS_FIRST_LOGIN_DROPIN"
+    if [ "$PUBLIC_NVIDIA" = 1 ]; then
+        info "NVIDIA: a card the proprietary driver cannot drive gets nouveau (${NVIDIA_FALLBACK_CONF#/})."
+        sudo mkdir -p "$MNT${NVIDIA_FALLBACK_CONF%/*}"
+        printf '%s\n' "$NVIDIA_FALLBACK_TEXT" | sudo tee "$MNT$NVIDIA_FALLBACK_CONF" >/dev/null
+        sudo chmod 644 "$MNT$NVIDIA_FALLBACK_CONF"
+    fi
     [ "$PUBLIC_GROW" = 1 ] || return 0
     info "First boot: the root grows to fill its disk (${GROW_ROOT_UNIT#/})."
     printf '%s\n' "$GROW_ROOT_TEXT" | sudo tee "$MNT$GROW_ROOT_UNIT" >/dev/null
@@ -1414,6 +1433,31 @@ ExecStart=/bin/sh -c 'p=$$(findmnt -nvo SOURCE /) && d=$$(lsblk -no PKNAME "$$p"
 
 [Install]
 WantedBy=sysinit.target
+EOF
+)
+
+# NVIDIA_FALLBACK_CONF — a --public image boots machines its builder never saw,
+#   and the proprietary NVIDIA driver it carries was picked for the source's
+#   card. On a card that driver does not support (a Quadro K420 under 580)
+#   nothing drives the display, the same package having blacklisted nouveau,
+#   and the module is loaded and thrown out for ever: 71-nvidia.rules runs
+#   modprobe again on every registration of the driver, and a load that fails
+#   registers it first. So the image tries the proprietary module once per
+#   boot and loads nouveau when that fails. An install rule, not a blacklist:
+#   a blacklist only stops loading by alias, and nvidia-modprobe and that udev
+#   rule load by name. The stamp in /run is what ends the loop, every later
+#   request returning before it reaches the kernel. -C /dev/null gets nouveau
+#   past the package's "alias nouveau off" without editing a packaged file.
+#   Never in dracut's initramfs (/etc/initrd-release), whose /run is carried
+#   into the real system: a stamp made there, where the module is simply
+#   absent, would switch the driver off on a card it supports.
+NVIDIA_FALLBACK_CONF=/etc/modprobe.d/nvidia-fallback.conf
+NVIDIA_FALLBACK_TEXT=$(cat <<'EOF'
+# Written by install.sh --public. The proprietary NVIDIA driver in this image
+# does not support every NVIDIA card, and its package keeps nouveau from
+# loading. So that driver is tried once per boot, and if it will not load,
+# nouveau is loaded instead. Deleting this file undoes that.
+install nvidia [ ! -e /etc/initrd-release ] && [ ! -e /run/nvidia-fallback ] && { /sbin/modprobe --ignore-install nvidia $CMDLINE_OPTS || { : >/run/nvidia-fallback; /sbin/modprobe -C /dev/null nouveau; false; }; }
 EOF
 )
 
@@ -3502,6 +3546,10 @@ verify_public() {
     if [ "$PUBLIC_GROW" = 1 ]; then
         vcheck "the root grows to fill its disk at first boot ($GROW_ROOT_UNIT, enabled)" grow_root_enabled
     fi
+    if [ "$PUBLIC_NVIDIA" = 1 ]; then
+        vcheck "a card the NVIDIA driver cannot drive gets nouveau ($NVIDIA_FALLBACK_CONF)" \
+            sudo grep -q '^install nvidia ' "$MNT$NVIDIA_FALLBACK_CONF"
+    fi
     vcheck "the root has no sparse_super2 (the first boot grows it while mounted)" \
         fs_lacks "$TGT_ROOT" sparse_super2
     vcheck "no unit in /etc/systemd/system runs as a removed account" no_unit_runs_as_them
@@ -3873,6 +3921,7 @@ PUBLIC_FILTERS=()
 PUBLIC_WHO=""                 # "name|uid|group..." -- a regex of who is removed
 PUBLIC_RESOLVER=""            # what answers for the hostname without /etc/hosts, if anything
 PUBLIC_GROW=""                # 1 = the root grows at first boot; 0 = the source cannot; "" = not read
+PUBLIC_NVIDIA=""              # 1 = the source has the proprietary NVIDIA module; 0 = it has none; "" = not read
 # The hostname this run stamps on the target: --hostname, else "ubuntu" under
 # --public, else -- under --update -- the one the target already wears
 # (probe_target_brand, before rsync overwrites it). Empty = the source's, left
@@ -4078,7 +4127,10 @@ Other:
                               Written whole onto a bigger disk (dd, GNOME
                               Disks), the image grows its root to fill that
                               disk at first boot (needs growpart, from
-                              cloud-guest-utils, on the source).
+                              cloud-guest-utils, on the source). A source with
+                              the proprietary NVIDIA driver keeps it, tried
+                              once per boot: a card it cannot drive gets
+                              nouveau instead of no display driver.
                               Files the copy would still carry that belong to
                               no account left REFUSE the run: the summary lists
                               them for --exclude-from. Needs a root this run
@@ -5672,6 +5724,11 @@ if [ "$DRY_RUN" -eq 1 ]; then
             1) echo "[dry-run] would write and enable $GROW_ROOT_UNIT (the root grows to fill its disk at first boot)" ;;
             0) echo "[dry-run] would NOT write $GROW_ROOT_UNIT: the source has no growpart or systemd-growfs-root" ;;
             *) echo "[dry-run] would write $GROW_ROOT_UNIT if the source has growpart (not read here)" ;;
+        esac
+        case "$PUBLIC_NVIDIA" in
+            1) echo "[dry-run] would write $NVIDIA_FALLBACK_CONF (nouveau for a card the NVIDIA driver cannot drive)" ;;
+            0) echo "[dry-run] would NOT write $NVIDIA_FALLBACK_CONF: the source has no proprietary NVIDIA driver" ;;
+            *) echo "[dry-run] would write $NVIDIA_FALLBACK_CONF if the source has the proprietary NVIDIA driver (not read here)" ;;
         esac
         for f in ${PUBLIC_NETPLAN[@]+"${PUBLIC_NETPLAN[@]}"}; do
             echo "[dry-run] would rename $f to ${f##*/}.backup"
