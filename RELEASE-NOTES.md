@@ -199,6 +199,26 @@ Security updates install themselves (unattended-upgrades), as on stock Ubuntu.
 - **The terminal is Terminator in the Terminus font** (Ctrl+F9 opens it).
   There are also shell aliases in `~/.bash_aliases`, and night light turns on
   at 18:00.
+- **Some keyboard shortcuts are not GNOME's:**
+  - Alt+Shift switches keyboard layouts, and Super+Space does not;
+  - right Alt is the Compose key;
+  - Ctrl+Left and Ctrl+Right switch workspaces, so they no longer move by
+    word in applications;
+  - Super+Up maximizes the window and Super+Down maximizes it vertically
+    (Ubuntu's tiling assistant is off);
+  - Ctrl+F10 opens the web browser;
+  - Ctrl+Alt+S opens Settings, Ctrl+Alt+F opens Files and Ctrl+Alt+L locks the
+    screen (Super+L does not); Ctrl+Alt+O, Ctrl+Alt+H and Ctrl+Alt+Delete ask
+    to log out, power off and restart.
+
+  Change any of them in Settings → Keyboard → View and Customize Shortcuts.
+  The layout keys are not there; to get GNOME's back, run:
+
+  ```bash
+  gsettings set org.gnome.desktop.input-sources xkb-options "[]"
+  gsettings set org.gnome.desktop.wm.keybindings switch-input-source "['<Super>space', 'XF86Keyboard']"
+  gsettings set org.gnome.desktop.wm.keybindings switch-input-source-backward "['<Shift><Super>space', '<Shift>XF86Keyboard']"
+  ```
 - **Preinstalled:**
   - Google Chrome is the browser;
   - LibreOffice;

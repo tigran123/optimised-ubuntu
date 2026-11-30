@@ -35,8 +35,14 @@ default-folder-viewer='list-view'
 [org/gnome/nautilus/list-view]
 default-zoom-level='small'
 
+# Ubuntu's tiling assistant is off, because it would take Super+Up and
+# Super+Down (see wm/keybindings below) for its own maximize and restore.
 [org/gnome/shell]
 favorite-apps=['org.gnome.Settings.desktop', 'google-chrome.desktop', 'terminator.desktop', 'org.gnome.Nautilus.desktop']
+disabled-extensions=['tiling-assistant@ubuntu.com']
+
+[org/gnome/mutter]
+edge-tiling=false
 
 [org/gnome/shell/extensions/dash-to-dock]
 dock-fixed=false
@@ -59,8 +65,34 @@ night-light-temperature=uint32 3339
 click-method='fingers'
 natural-scroll=false
 
-# Ctrl+F9 opens Terminator.
+# Alt+Shift switches keyboard layouts and right Alt is Compose. Settings has
+# no way to choose the Alt+Shift toggle, which is why it is set here; the
+# layouts themselves are left to the setup wizard. Each window keeps its own.
+[org/gnome/desktop/input-sources]
+xkb-options=['grp:alt_shift_toggle', 'compose:ralt']
+per-window=true
+
+# Window keys. Ctrl+Left/Right switch workspaces, which takes word-jump away
+# from every application. Super+Space no longer switches layouts.
+[org/gnome/desktop/wm/keybindings]
+maximize=['<Super>Up']
+maximize-vertically=['<Super>Down']
+switch-to-workspace-left=['<Control>Left']
+switch-to-workspace-right=['<Control>Right']
+switch-input-source=@as []
+switch-input-source-backward=@as []
+
+# Ctrl+F9 opens Terminator and Ctrl+F10 the web browser. Ctrl+Alt+S Settings,
+# Ctrl+Alt+F Files, Ctrl+Alt+L locks, Ctrl+Alt+O logs out, Ctrl+Alt+H shuts
+# down and Ctrl+Alt+Delete reboots. Ctrl+Alt+T is still the terminal.
 [org/gnome/settings-daemon/plugins/media-keys]
+control-center=['<Control><Alt>s']
+home=['<Control><Alt>f']
+logout=['<Control><Alt>o']
+reboot=['<Control><Alt>Delete']
+screensaver=['<Control><Alt>l']
+shutdown=['<Control><Alt>h']
+www=['<Control>F10']
 custom-keybindings=['/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom0/']
 
 [org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom0]
