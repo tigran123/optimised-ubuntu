@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # An example of install.sh in use: the public image, from the build to the files
-# that are published. This machine's system disk (nvme0n1, whichever disk the
+# that are published. This machine's system disk (the NVMe, whichever disk the
 # machine happens to be booted from) is copied with --public into an image file,
 # and that image becomes what RELEASE-NOTES.md describes:
 #
@@ -17,13 +17,25 @@ set -euo pipefail
 # whatever disk the image was written to. The raw image and the VDI made from
 # it are scratch and go in $TMPDIR, else /tmp -- which on this machine is RAM:
 # they fit, and it spares the SSD.
-# The device name is this machine's own.
+# The disk is this machine's own, named by /dev/disk/by-id rather than as a
+# device node, as the other wrappers name theirs.
 
-SRC_DISK=/dev/nvme0n1
+NVME="nvme-SAMSUNG_MZVLW1T0HMLH-00000_S2U3NX0HA03797"   # the source
 BUILD_SIZE=24G   # the image install.sh fills: the source's 19 GiB, before the purge
 SIZE=14G         # the image as published: RELEASE-NOTES.md promises it fits a 16 GB disk
 MIN_FREE=2G      # ...and what its root must still have free then, with this many
 MIN_INODES=100000   # inodes: shrinking takes inodes away with the block groups
+
+# disk <disk id> -- the device node of that whole disk, or die.
+disk() {
+    local dev
+    dev=$(readlink -f "/dev/disk/by-id/$1")
+    if [ ! -b "$dev" ]; then
+        echo "Not attached: $1" >&2
+        exit 1
+    fi
+    echo "$dev"
+}
 
 usage() {
     echo "Usage: ${0##*/} VERSION [install.sh options]"
@@ -53,6 +65,7 @@ cd "$(dirname "$(readlink -f "$0")")"
 for tool in VBoxManage xz sha256sum sfdisk resize2fs e2fsck dumpe2fs; do
     command -v "$tool" >/dev/null || { echo "Missing: $tool" >&2; exit 1; }
 done
+SRC_DISK=$(disk "$NVME")
 if [ "$DRY_RUN" -eq 0 ]; then
     for f in "$NAME".{img,vdi}.xz{,.sha256}; do
         if [ -e "$f" ]; then

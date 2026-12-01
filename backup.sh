@@ -1,14 +1,14 @@
 #!/bin/bash
 set -euo pipefail
 
-# An example of install.sh in use: this machine's own backup. It runs off
-# nvme0n1 and keeps two bootable clones of itself up to date -- one on an
-# internal SSD (sdc), one on a portable T7 (sdf) -- each with a mirror of the
-# data partition beside it. The device names are this machine's own.
+# An example of install.sh in use: this machine's own backup. It runs off the
+# NVMe and keeps two bootable clones of itself up to date -- one on an internal
+# SSD, one on a portable T7 -- each with a mirror of the data partition beside
+# it. The disks are this machine's own.
 #
 # One pipeline per target disk, the two side by side:
 #
-#     install.sh -> sdc, then data -> sdc4    |    install.sh -> sdf, then data -> sdf6
+#     install.sh -> SSD, then data -> SSD p4    |    install.sh -> T7, then data -> T7 p6
 #
 # The data sync onto a disk waits for that disk's install.sh, and not only
 # because both write the same SSD: install.sh --remap opens the disk's data
@@ -16,8 +16,75 @@ set -euo pipefail
 # is missing -- and borrows whatever mount point it finds it on. A sync that
 # mounts the same partition meanwhile comes up read-only, or has its mount
 # point used after it has moved on to the next disk.
+#
+# The disks are named by /dev/disk/by-id rather than as sdX, which depends on
+# what else is plugged in: a card reader attached before the T7 takes sdf and
+# pushes the T7 to sdg. A T7 that is not attached is skipped -- the internal
+# SSD is still backed up -- and the run ends in failure, so that is not missed.
 
-SRC_DATA=/dev/nvme0n1p4
+NVME="nvme-SAMSUNG_MZVLW1T0HMLH-00000_S2U3NX0HA03797"   # the source, and /data (p4)
+SSD="ata-Crucial_CT525MX300SSD1_174819E37B50"           # internal clone, /data/disk3 (p4)
+T7="usb-Samsung_PSSD_T7_S6U9NS0R909911H-0:0"            # portable clone, /data/disk3 (p6)
+DISK1="ata-Samsung_SSD_850_EVO_500GB_S2RBNX0H723499Z"   # /data/disk1 (p1)
+DISK2="ata-TOSHIBA_THNSNJ512GCSU_253S100GT8PW"          # /data/disk2 (p1)
+DISK4="ata-Fanxiang_S101_2TB_MX_00000000000040302"      # /data/disk4 (p1)
+
+# disk <disk id> -- the device node of that whole disk, or die.
+disk() {
+    local dev
+    dev=$(readlink -f "/dev/disk/by-id/$1")
+    if [ ! -b "$dev" ]; then
+        echo "Not attached: $1" >&2
+        exit 1
+    fi
+    echo "$dev"
+}
+
+# part <disk id> <n> -- the device node of that disk's partition n. Dies when
+#   there is none, since a name that resolves to nothing must not reach
+#   install.sh as an empty string.
+part() {
+    local dev
+    dev=$(readlink -f "/dev/disk/by-id/$1-part$2")
+    if [ ! -b "$dev" ]; then
+        echo "No partition $2 on $1: not attached, or not partitioned yet." >&2
+        exit 1
+    fi
+    echo "$dev"
+}
+
+# Every name is resolved here, before the password prompt and before anything
+# is mounted.
+SRC_DISK=$(disk "$NVME")
+SRC_DATA=$(part "$NVME" 4)
+
+SSD_DISK=$(disk "$SSD")
+SSD_BIOS=$(part "$SSD" 1)
+SSD_ESP=$(part "$SSD" 2)
+SSD_ROOT=$(part "$SSD" 3)
+SSD_DATA=$(part "$SSD" 4)
+
+DATA1=$(part "$DISK1" 1)
+DATA2=$(part "$DISK2" 1)
+DATA4=$(part "$DISK4" 1)
+
+# Absent is a skip; present but without its partitions is still an error.
+if [ -b "/dev/disk/by-id/$T7" ]; then
+    T7_ATTACHED=1
+    T7_DISK=$(disk "$T7")
+    T7_BIOS=$(part "$T7" 1)
+    T7_ESP=$(part "$T7" 2)
+    T7_ROOT=$(part "$T7" 3)
+    T7_DATA=$(part "$T7" 6)
+else
+    T7_ATTACHED=0
+    T7_DISK=""
+fi
+
+echo "Source: $SRC_DISK    Internal SSD: $SSD_DISK    T7: ${T7_DISK:-not attached}"
+if [ "$T7_ATTACHED" -eq 0 ]; then
+    echo "T7 not attached: backing up to the internal SSD only." >&2
+fi
 
 cd "$(dirname "$(readlink -f "$0")")"
 
@@ -32,13 +99,17 @@ LOGS=$(mktemp -d /tmp/backup-logs.XXXXXX)
 # has inside /data/disk3. Not on /data: a mount there hides /data/disk1..4,
 # which is where install.sh looks to check what each --remap points at.
 RAW=$(mktemp -d /tmp/backup-data.XXXXXX)
-DST_SDC=$(mktemp -d /tmp/backup-sdc4.XXXXXX)
-DST_SDF=$(mktemp -d /tmp/backup-sdf6.XXXXXX)
+DST_SSD=$(mktemp -d /tmp/backup-ssd-data.XXXXXX)
+DST_T7=""
+if [ "$T7_ATTACHED" -eq 1 ]; then
+    DST_T7=$(mktemp -d /tmp/backup-t7-data.XXXXXX)
+fi
 
 # release <mount point> -- unmount it if it is still mounted, waiting out an
 #   interrupted rsync whose writes are still being flushed.
 release() {
     local m=$1 _i
+    [ -n "$m" ] || return 0
     for _i in $(seq 1 30); do
         mountpoint -q "$m" || break
         sudo umount "$m" 2>/dev/null && break
@@ -54,8 +125,8 @@ release() {
 cleanup() {
     pkill -P "$KEEPALIVE" 2>/dev/null || true
     kill "$KEEPALIVE" 2>/dev/null || true
-    release "$DST_SDC"
-    release "$DST_SDF"
+    release "$DST_SSD"
+    release "$DST_T7"
     release "$RAW"
 }
 trap cleanup EXIT
@@ -65,7 +136,7 @@ trap cleanup EXIT
 # unmounts its own trees on TERM, and each pipeline exits once its command has.
 interrupted() {
     trap '' INT TERM HUP
-    echo "Interrupted -- stopping both pipelines and waiting for them to unmount..." >&2
+    echo "Interrupted -- stopping the pipelines and waiting for them to unmount..." >&2
     kill 0
     wait
     exit 130
@@ -81,34 +152,40 @@ sync_data() {
 
 sudo mount -r -o noatime "$SRC_DATA" "$RAW"
 
+declare -A RUNNING=()
+FOLLOW=()
+
 # Internal SSD.
 (
     trap 'exit 143' TERM
-    ./install.sh --source /dev/nvme0n1 \
-                 --target-bios-boot /dev/sdc1 --target-efi /dev/sdc2 --target-root /dev/sdc3  \
-                 --remap /data/disk1=/dev/sda1 --remap /data/disk2=/dev/sdb1 --remap /data/disk3=/dev/sdc4 --remap /data/disk4=/dev/sde1 \
+    ./install.sh --source "$SRC_DISK" \
+                 --target-bios-boot "$SSD_BIOS" --target-efi "$SSD_ESP" --target-root "$SSD_ROOT" \
+                 --remap /data/disk1="$DATA1" --remap /data/disk2="$DATA2" --remap /data/disk3="$SSD_DATA" --remap /data/disk4="$DATA4" \
                  --update --yes
-    sync_data /dev/sdc4 "$DST_SDC"
-) >"$LOGS/sdc.log" 2>&1 </dev/null &
-PID_SDC=$!
+    sync_data "$SSD_DATA" "$DST_SSD"
+) >"$LOGS/ssd.log" 2>&1 </dev/null &
+RUNNING[$!]=ssd
+FOLLOW+=("$LOGS/ssd.log")
 
 # T7.
-(
-    trap 'exit 143' TERM
-    ./install.sh --source /dev/nvme0n1 \
-                 --target-bios-boot /dev/sdf1 --target-efi /dev/sdf2 --target-root /dev/sdf3 \
-                 --remap /data/disk1=none --remap /data/disk2=none --remap /data/disk3=/dev/sdf6 --remap /data/disk4=none \
-                 --update --keep-efi --yes
-    sync_data /dev/sdf6 "$DST_SDF"
-) >"$LOGS/sdf.log" 2>&1 </dev/null &
-PID_SDF=$!
+if [ "$T7_ATTACHED" -eq 1 ]; then
+    (
+        trap 'exit 143' TERM
+        ./install.sh --source "$SRC_DISK" \
+                     --target-bios-boot "$T7_BIOS" --target-efi "$T7_ESP" --target-root "$T7_ROOT" \
+                     --remap /data/disk1=none --remap /data/disk2=none --remap /data/disk3="$T7_DATA" --remap /data/disk4=none \
+                     --update --keep-efi --yes
+        sync_data "$T7_DATA" "$DST_T7"
+    ) >"$LOGS/t7.log" 2>&1 </dev/null &
+    RUNNING[$!]=t7
+    FOLLOW+=("$LOGS/t7.log")
+fi
 
-echo "Both pipelines are running. Follow them with:"
-echo "    tail -f $LOGS/sdc.log $LOGS/sdf.log"
+echo "Running. Follow with:"
+echo "    tail -f ${FOLLOW[*]}"
 
 # Report each pipeline as it finishes, whichever is first. A bare "wait" would
 # return 0 whatever either of them did.
-declare -A RUNNING=([$PID_SDC]=sdc [$PID_SDF]=sdf)
 rc=0
 while [ ${#RUNNING[@]} -gt 0 ]; do
     pid=""
@@ -121,4 +198,8 @@ while [ ${#RUNNING[@]} -gt 0 ]; do
     fi
     unset "RUNNING[$pid]"
 done
+if [ "$T7_ATTACHED" -eq 0 ]; then
+    echo "t7: SKIPPED -- not attached." >&2
+    rc=1
+fi
 exit "$rc"
