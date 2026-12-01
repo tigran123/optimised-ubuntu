@@ -2825,9 +2825,17 @@ probe_purge() {
     purge_match <<<"$list"
     if [ ${#PURGE_NAMED[@]} -eq 0 ]; then PURGE_PROBED=1; return 0; fi
     info "Asking the source's apt what a purge of ${#PURGE_NAMED[@]} packages takes with it (--purge-from)..."
-    sim=$(sudo chroot "$root" /usr/bin/env LC_ALL=C apt-get -s -o Debug::NoLocking=1 \
-              -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache= \
-              --auto-remove purge -- "${PURGE_NAMED[@]}" 2>/dev/null) || return 0
+    # A root filesystem mounted by itself has an empty /dev and /proc, and apt
+    # wants /dev/null to run dpkg for the foreign architectures. They are
+    # mounted over the read-only tree in a namespace of this command's own,
+    # like the purge's, and are gone with it.
+    sim=$(sudo unshare --mount --pid --fork --kill-child /bin/sh -c '
+              root=$1; shift
+              mount -t proc proc "$root/proc" && mount --rbind /dev "$root/dev" &&
+                  mount -t tmpfs tmpfs "$root/tmp" || exit 1
+              LC_ALL=C exec chroot "$root" apt-get -s -o Debug::NoLocking=1 \
+                  -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache= \
+                  --auto-remove purge -- "$@"' sh "$root" "${PURGE_NAMED[@]}" 2>/dev/null) || return 0
     mapfile -t PURGE_SET < <(awk '$1 == "Purg" || $1 == "Remv" { print $2 }' <<<"$sim" | sort -u)
     [ ${#PURGE_SET[@]} -gt 0 ] || return 0
     for name in "${PURGE_NAMED[@]}"; do named[$name]=1; named[${name%%:*}]=1; done
