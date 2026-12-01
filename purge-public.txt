@@ -1,0 +1,41 @@
+# Packages the public image does without: install.sh --purge-from purge-public.txt
+#
+# One pattern a line: a package name, a glob of one, or @old-kernels. apt purges
+# them in the target after the copy, together with every dependency nothing
+# else needs, and the summary lists the whole removal before anything is
+# written. Sizes are what each line freed in v1.3, those dependencies included.
+#
+# With all of it the image holds about 9 GiB instead of 20, which is what lets
+# mkpublic.sh shrink it to fit a 16 GB card.
+
+# Development kits. The NVIDIA driver itself stays: this is only the CUDA
+# toolkit, 4.5 GiB of compilers, headers and static libraries.
+nvidia-cuda-*
+# Fortran, and the Boost headers and libraries built against it (0.8 GiB).
+# exclude-personal.txt had already dropped /usr/include/boost.
+gfortran*
+libboost*-dev
+
+# Applications (GiB): zoom 0.9, 4K Video Downloader+ 0.9, Stellarium 0.8,
+# LibreOffice 0.5, deskreen 0.4, calibre 0.4, MarkText 0.3, VirtualBox 0.2,
+# pandoc 0.2, maxima and wxMaxima 0.2, qemu-user 0.1.
+zoom
+4kvideodownloaderplus
+stellarium*
+libreoffice*
+deskreen*
+calibre*
+marktext
+virtualbox*
+pandoc*
+maxima*
+wxmaxima*
+qemu-user*
+
+# Every kernel but the newest: its image, modules, tools, headers and the
+# NVIDIA objects built for it (0.5 GiB for one old version).
+@old-kernels
+
+# NOT here, on purpose: linux-headers-*. The kernel metapackage depends on the
+# headers, so purging them takes it along, and with it the CPU microcode
+# (intel-microcode, amd64-microcode) and thermald, which only it holds in.

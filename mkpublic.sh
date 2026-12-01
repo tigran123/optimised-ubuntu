@@ -10,13 +10,18 @@ set -euo pipefail
 #     Ubuntu-26-Public-VERSION.vdi.xz    the same system as a VirtualBox disk
 #     ...and a .sha256 beside each
 #
-# They land beside this script. The raw image and the VDI made from it are
-# scratch, about 45 GB between them, and go in $TMPDIR, else /tmp -- which on
-# this machine is RAM: they fit, and it spares the SSD.
+# They land beside this script. The image is built bigger than it is published:
+# the whole copy has to fit before --purge-from (purge-public.txt) frees more
+# than half of it, and only then are the root file system, its partition and
+# the file shrunk to $SIZE. The first boot grows the root again, to the end of
+# whatever disk the image was written to. The raw image and the VDI made from
+# it are scratch and go in $TMPDIR, else /tmp -- which on this machine is RAM:
+# they fit, and it spares the SSD.
 # The device name is this machine's own.
 
 SRC_DISK=/dev/nvme0n1
-SIZE=24G    # RELEASE-NOTES.md promises "a disk of at least 24 GiB"; the root grows on a bigger one
+BUILD_SIZE=24G   # the image install.sh fills: the source's 20 GiB, before the purge
+SIZE=14G         # the image as published: RELEASE-NOTES.md promises it fits a 16 GB disk
 
 usage() {
     echo "Usage: ${0##*/} VERSION [install.sh options]"
@@ -43,7 +48,7 @@ cd "$(dirname "$(readlink -f "$0")")"
 
 # Everything that can be refused is refused here, before the password prompt
 # and long before a twenty-minute copy.
-for tool in VBoxManage xz sha256sum; do
+for tool in VBoxManage xz sha256sum sfdisk resize2fs e2fsck; do
     command -v "$tool" >/dev/null || { echo "Missing: $tool" >&2; exit 1; }
 done
 if [ "$DRY_RUN" -eq 0 ]; then
@@ -78,10 +83,10 @@ trap cleanup EXIT
 trap 'exit 130' INT TERM HUP
 
 if [ "$DRY_RUN" -eq 0 ]; then
-    need=$(( 2 * $(numfmt --from=iec "$SIZE") ))
+    need=$(( $(numfmt --from=iec "$BUILD_SIZE") + $(numfmt --from=iec "$SIZE") ))
     avail=$(df --output=avail -B1 "$WORK" | tail -n 1)
     if [ "$avail" -lt "$need" ]; then
-        echo "$WORK has $(numfmt --to=iec "$avail") free; the image and its VDI can need $(numfmt --to=iec "$need")." >&2
+        echo "$WORK has $(numfmt --to=iec "$avail") free; the image while it is built and its VDI can need $(numfmt --to=iec "$need")." >&2
         echo "Point TMPDIR at a filesystem with that much room." >&2
         exit 1
     fi
@@ -93,18 +98,54 @@ sudo -v
 ( while sleep 120; do sudo -n -v || exit; done ) </dev/null >/dev/null 2>&1 &
 KEEPALIVE=$!
 
-truncate -s "$SIZE" "$IMG"
+truncate -s "$BUILD_SIZE" "$IMG"
 LOOP=$(sudo losetup -fP --show "$IMG")
 echo "Building $NAME on $LOOP, backed by $IMG."
 
 ./install.sh --source "$SRC_DISK" --target "$LOOP" --public \
-             --exclude-from exclude-personal.txt \
+             --exclude-from exclude-personal.txt --purge-from purge-public.txt \
              --mask nordvpnd.service --mask nordvpnd.socket --mask nordvpnd-killswitch.service \
              "$@"
 
+if [ "$DRY_RUN" -eq 1 ]; then
+    sudo losetup -d "$LOOP"
+    LOOP=""
+    exit 0
+fi
+
+# Shrink the image to $SIZE: the root file system first, then its partition,
+# then the file -- what PiShrink does to a Raspberry Pi image, and what
+# grow-root.service undoes at first boot. The root keeps its start and ends on
+# the last whole MiB before the 33 sectors of the backup GPT. resize2fs is what
+# refuses if the system does not fit; nothing has been cut by then.
+root=${LOOP}p3
+start=$(cat "/sys/class/block/${root##*/}/start")
+sectors=$(( ($(numfmt --from=iec "$SIZE") / 512 - 33) / 2048 * 2048 - start ))
+echo "Shrinking the root file system to $(numfmt --to=iec $((sectors * 512))), for an image of $SIZE..."
+sudo e2fsck -f -p "$root" || [ $? -eq 1 ]   # 1: errors corrected
+if ! sudo resize2fs "$root" "${sectors}s"; then
+    echo "The root file system does not fit an image of $SIZE: purge more (purge-public.txt), or raise SIZE." >&2
+    exit 1
+fi
 sudo losetup -d "$LOOP"
 LOOP=""
-if [ "$DRY_RUN" -eq 1 ]; then exit 0; fi
+# From here the image is an ordinary file of ours. Its partition table is
+# dumped, the file cut, and the table written back with the root's new size and
+# without the old last-lba: both GPT copies land where the shorter disk wants
+# them, with the disk's GUID and every partition's start, type, GUID and name
+# as they were (how growpart resizes, in the other direction).
+table=$(sfdisk -d "$IMG")
+truncate -s "$SIZE" "$IMG"
+awk -v size="$sectors" '
+    /^last-lba:/ { next }
+    / : start=/ { if (++n == 3) sub(/size= *[0-9]+/, "size=" size) }
+    { print }' <<<"$table" | sfdisk --quiet "$IMG"
+sfdisk --quiet -V "$IMG"
+# The file system as the published image has it, through its new partition.
+LOOP=$(sudo losetup -rfP --show "$IMG")
+sudo e2fsck -f -n "${LOOP}p3"
+sudo losetup -d "$LOOP"
+LOOP=""
 
 echo "Making the VirtualBox disk..."
 VBoxManage convertfromraw "$IMG" "$VDI" --format VDI
