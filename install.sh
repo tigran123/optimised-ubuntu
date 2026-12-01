@@ -368,6 +368,7 @@ probe_source_swapfiles() {
     probe_os_release "$SRC"
     HOSTNAME_SRC=$(hostname_from "$SRC")
     probe_mask_units "$SRC"
+    probe_purge "$SRC"
     # Last, because it walks the whole transfer, swap files excluded as they
     # will be: what the copy would carry that belongs to nobody afterwards.
     # Only after probe_public really read the accounts (it leaves the rules
@@ -2745,6 +2746,208 @@ mask_units() {
     sudo systemctl --root="$MNT" mask -- "${MASK_UNITS[@]}" || true
 }
 
+# purge_match — PURGE_PATTERNS against the installed packages on stdin, one
+#   "<binary:Package>\t<Installed-Size>" line each, into PURGE_NAMED (as dpkg
+#   names them, ":arch" and all) and PURGE_UNMATCHED; fills PURGE_SIZE, by both
+#   spellings of a native package, and PURGE_KERNEL. A pattern is a glob, tried
+#   on the name with and without its ":arch". @old-kernels is every package
+#   named after a kernel version other than the newest that has an image
+#   (linux-*-<ver> and linux-*-<ver>-<flavour>: image, modules, tools, that
+#   version's headers, the NVIDIA objects built for it). By name and by
+#   sort -V, never by uname: the purge runs under the build host's kernel.
+#   With one version installed it matches nothing, which is not a typo and is
+#   not reported as one.
+purge_match() {
+    local name size base pat hit ver native
+    local -a names=() vers=()
+    local -A seen=()
+    native=$(dpkg --print-architecture 2>/dev/null) || native=""
+    PURGE_NAMED=(); PURGE_UNMATCHED=(); PURGE_SIZE=(); PURGE_KERNEL=""
+    while IFS=$'\t' read -r name size; do
+        [ -n "$name" ] || continue
+        names+=("$name")
+        base=${name%%:*}
+        PURGE_SIZE[$name]=${size:-0}
+        # apt names a native package without its architecture.
+        if [ "$name" = "$base:$native" ]; then PURGE_SIZE[$base]=${size:-0}; fi
+        if [[ $base =~ ^linux-image-(unsigned-)?([0-9]+\.[0-9]+\.[0-9]+-[0-9]+)- ]]; then
+            vers+=("${BASH_REMATCH[2]}")
+        fi
+    done
+    if [ ${#vers[@]} -gt 0 ]; then
+        PURGE_KERNEL=$(printf '%s\n' "${vers[@]}" | sort -V | tail -n 1)
+    fi
+    for pat in ${PURGE_PATTERNS[@]+"${PURGE_PATTERNS[@]}"}; do
+        hit=0
+        for name in ${names[@]+"${names[@]}"}; do
+            base=${name%%:*}
+            if [ "$pat" = @old-kernels ]; then
+                [ -n "$PURGE_KERNEL" ] || continue
+                [[ $base =~ ^linux-.*-([0-9]+\.[0-9]+\.[0-9]+-[0-9]+)(-[a-z][a-z0-9-]*)?$ ]] || continue
+                ver=${BASH_REMATCH[1]}
+                [ "$ver" != "$PURGE_KERNEL" ] || continue
+            else
+                # shellcheck disable=SC2053  # the pattern is meant to glob
+                [[ $name == $pat || $base == $pat ]] || continue
+            fi
+            hit=1
+            [ -z "${seen[$name]:-}" ] || continue
+            seen[$name]=1
+            PURGE_NAMED+=("$name")
+        done
+        if [ $hit -eq 0 ] && [ "$pat" != @old-kernels ]; then PURGE_UNMATCHED+=("$pat"); fi
+    done
+}
+
+# probe_purge <root> — before the gate, what --purge-from will remove from a
+#   copy of the source mounted read-only at <root>: the installed packages the
+#   patterns match, from that system's own dpkg database, and then the whole
+#   removal as its own apt resolves it, auto-removable dependencies included
+#   (apt-get -s: nothing is written and no package script runs). The summary
+#   shows the lot, because --auto-remove is where the surprises are: purging
+#   the kernel headers, say, takes the kernel metapackage and the CPU microcode
+#   along. PURGE_KEEP collects what the run or the image cannot do without --
+#   the newest kernel, the boot loader and initramfs tools Phase 5 is about to
+#   call, under --public the login screen and the setup wizard, and, unless a
+#   pattern asked for them by name, the kernel metapackage and the microcode --
+#   and the gate refuses a run that would remove any of it. Sets PURGE_PROBED only when
+#   both steps worked: "not checked" must never pass for "nothing to purge".
+probe_purge() {
+    local root=$1 list sim name base keep extra
+    local -A named=()
+    PURGE_NAMED=(); PURGE_SET=(); PURGE_EXTRA=(); PURGE_UNMATCHED=(); PURGE_KEEP=()
+    PURGE_KIB=0; PURGE_PROBED=0
+    [ ${#PURGE_PATTERNS[@]} -gt 0 ] || return 0
+    list=$(dpkg-query --admindir="$root/var/lib/dpkg" -W \
+               -f='${db:Status-Abbrev}\t${binary:Package}\t${Installed-Size}\n' 2>/dev/null |
+           awk -F'\t' '$1 ~ /^ii/ { print $2 "\t" $3 }') || return 0
+    [ -n "$list" ] || return 0
+    purge_match <<<"$list"
+    if [ ${#PURGE_NAMED[@]} -eq 0 ]; then PURGE_PROBED=1; return 0; fi
+    info "Asking the source's apt what a purge of ${#PURGE_NAMED[@]} packages takes with it (--purge-from)..."
+    sim=$(sudo chroot "$root" /usr/bin/env LC_ALL=C apt-get -s -o Debug::NoLocking=1 \
+              -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache= \
+              --auto-remove purge -- "${PURGE_NAMED[@]}" 2>/dev/null) || return 0
+    mapfile -t PURGE_SET < <(awk '$1 == "Purg" || $1 == "Remv" { print $2 }' <<<"$sim" | sort -u)
+    [ ${#PURGE_SET[@]} -gt 0 ] || return 0
+    for name in "${PURGE_NAMED[@]}"; do named[$name]=1; named[${name%%:*}]=1; done
+    for name in "${PURGE_SET[@]}"; do
+        base=${name%%:*}
+        PURGE_KIB=$((PURGE_KIB + ${PURGE_SIZE[$name]:-0}))
+        extra=0
+        if [ -z "${named[$name]:-}" ]; then extra=1; PURGE_EXTRA+=("$name"); fi
+        keep=0
+        case "$base" in
+            grub2-common|grub-pc-bin|grub-efi-amd64-bin|dracut-core) keep=1 ;;
+            gdm3|gnome-shell|gnome-initial-setup) keep=$PUBLIC ;;
+            linux-image-"$PURGE_KERNEL"-*|linux-image-unsigned-"$PURGE_KERNEL"-*) keep=1 ;;
+            # Refused only when no pattern asked for them: the kernel
+            # metapackage (no kernel updates without it) and the microcode.
+            linux-generic*|linux-image-generic*|intel-microcode|amd64-microcode) keep=$extra ;;
+        esac
+        [ "$keep" -eq 0 ] || PURGE_KEEP+=("$name")
+    done
+    PURGE_PROBED=1
+}
+
+# report_purge — the "Purge:" block of the summary. The packages apt removes
+#   WITH the named ones are listed in full: they are the part nobody chose.
+report_purge() {
+    local line="" name
+    if [ "$PURGE_PROBED" -eq 0 ]; then
+        summary_row "Purge:" "--purge-from=$PURGE_FROM (${#PURGE_PATTERNS[@]} patterns): NOT PREVIEWED, the source's packages could not be read here"
+        return 0
+    fi
+    if [ ${#PURGE_SET[@]} -eq 0 ]; then
+        summary_row "Purge:" "nothing: no installed package matches --purge-from=$PURGE_FROM"
+    else
+        summary_row "Purge:" "${#PURGE_SET[@]} packages, $(human_size $((PURGE_KIB * 1024))) by dpkg's count (--purge-from=$PURGE_FROM)"
+        summary_row "" "  apt purge in the target, after the copy; named by the file: ${#PURGE_NAMED[@]}"
+        if [ ${#PURGE_EXTRA[@]} -gt 0 ]; then
+            summary_row "" "  removed with them, as no longer needed by anything (${#PURGE_EXTRA[@]}):"
+            for name in "${PURGE_EXTRA[@]}"; do
+                if [ $((${#line} + ${#name})) -gt 96 ]; then
+                    summary_row "" "    $line"
+                    line=""
+                fi
+                line+="${line:+ }$name"
+            done
+            [ -z "$line" ] || summary_row "" "    $line"
+        fi
+    fi
+    if [ ${#PURGE_UNMATCHED[@]} -gt 0 ]; then
+        summary_row "" "WARNING: nothing installed matches ${PURGE_UNMATCHED[*]} (a typo, or already gone)"
+    fi
+    if [ ${#PURGE_KEEP[@]} -gt 0 ]; then
+        summary_row "" "REFUSED: the purge would take ${PURGE_KEEP[*]}, which the run or the image needs"
+    fi
+}
+
+# purge_packages — --purge-from, on the mounted target, before Phase 5 (whose
+#   update-grub and update-initramfs must follow the removal of a kernel, and
+#   whose grub-install fails loudly if the purge took the boot tools): apt
+#   purges PURGE_NAMED, the exact names of the preview and not the patterns,
+#   since apt reads "*" and "." in an argument as a glob or a regex of its own.
+#   NOT in run_chroot_block's chroot. Removal scripts are other people's code,
+#   and VirtualBox's signals VBoxSVC and runs killall on VBoxNetDHCP and
+#   VBoxNetNAT by name: with the host's /proc that reaches the virtual machines
+#   running on the build host. So the purge gets a PID namespace of its own,
+#   where it sees no process but its own, and a mount namespace whose mounts
+#   (private by default under unshare) vanish with it, leaving nothing to
+#   unmount. /run is an EMPTY tmpfs, and that is essential rather than tidy:
+#   in a PID namespace systemctl no longer recognises the chroot (PID 1's root
+#   IS the chroot), and with the host's /run bound in it would reach the
+#   host's systemd and stop the host's units. policy-rc.d (exit 101) refuses
+#   every service action a script asks for; one the target already has is left
+#   in charge. /tmp is a tmpfs so nothing of the purge stays in the image, and
+#   apt is told to write no package cache for the same reason. The kernel's
+#   linux-check-removal passes without asking in a chroot, so the build host
+#   may run the very version being purged. Reads MNT, PURGE_NAMED, PURGE_SET.
+purge_packages() {
+    [ ${#PURGE_SET[@]} -gt 0 ] || return 0
+    info "Purging ${#PURGE_SET[@]} packages in the target (--purge-from)..."
+    # Ours to remove if the run is killed before the script below does it.
+    if ! sudo test -e "$MNT/usr/sbin/policy-rc.d"; then PURGE_POLICY=1; fi
+    if ! sudo unshare --mount --pid --fork --kill-child /bin/bash -s -- "$MNT" "${PURGE_NAMED[@]}" <<'EOF'
+set -e
+mnt=$1; shift
+mount -t proc proc "$mnt/proc"
+mount -t sysfs -o ro sysfs "$mnt/sys"
+mount --rbind /dev "$mnt/dev"
+mount -t tmpfs -o mode=755 tmpfs "$mnt/run"
+mount -t tmpfs -o mode=1777 tmpfs "$mnt/tmp"
+policy=$mnt/usr/sbin/policy-rc.d
+if [ ! -e "$policy" ]; then
+    printf '#!/bin/sh\nexit 101\n' > "$policy"
+    chmod 755 "$policy"
+    trap 'rm -f "$policy"' EXIT
+fi
+LC_ALL=C DEBIAN_FRONTEND=noninteractive chroot "$mnt" apt-get -y -o Dpkg::Use-Pty=0 \
+    -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache= --auto-remove purge -- "$@"
+EOF
+    then
+        die "--purge-from: apt could not purge the packages in the target (its messages are above). The target is left as it is: half-purged."
+    fi
+    PURGE_POLICY=0
+}
+
+# purge_still_installed — the packages of PURGE_SET the target's dpkg database
+#   still holds in any state, configuration files alone included, one a line:
+#   verify_install()'s check that the purge was the purge of the preview. apt
+#   names a native package bare where dpkg adds the architecture, so each one
+#   is looked up under both spellings. Reads MNT, PURGE_SET.
+purge_still_installed() {
+    local name bare native
+    local -A want=()
+    native=$(dpkg --print-architecture 2>/dev/null) || native=""
+    for name in ${PURGE_SET[@]+"${PURGE_SET[@]}"}; do want[$name]=1; done
+    while read -r name; do
+        bare=${name%":$native"}
+        if [ -n "${want[$name]:-}" ] || [ -n "${want[$bare]:-}" ]; then echo "$name"; fi
+    done < <(dpkg-query --admindir="$MNT/var/lib/dpkg" -W -f='${db:Status-Abbrev}\t${binary:Package}\n' 2>/dev/null |
+             awk -F'\t' '$1 !~ /^.n/ { print $2 }')
+}
+
 # probe_esp_menu — the systems already registered on the target ESP, read
 #   before the gate so the summary can say whose entries this run keeps and
 #   verify_install() can prove afterwards that it did. Skipped when the ESP is
@@ -3801,6 +4004,12 @@ verify_install() {
     for unit in ${MASK_UNITS[@]+"${MASK_UNITS[@]}"}; do
         vcheck "$unit is masked (--mask)" unit_masked "$unit"
     done
+    if [ ${#PURGE_SET[@]} -gt 0 ]; then
+        local purge_left
+        purge_left=$(purge_still_installed | head -n 3 | paste -sd' ' -) || true
+        vcheck "none of the ${#PURGE_SET[@]} purged packages is left in the target${purge_left:+ ($purge_left ...)} (--purge-from)" \
+            test -z "$purge_left"
+    fi
     local kept
     for kept in ${PRESERVE_PATHS[@]+"${PRESERVE_PATHS[@]}"}; do
         [ "${PRESERVE_STATE[$kept]:-}" = present ] || continue
@@ -4005,6 +4214,19 @@ HOSTNAME_TGT=""               # ...and the target's, under --update
 MASK_UNITS=()
 MASK_MISSING=()               # ...of which the source has no unit file
 MASK_PROBED=0                 # 0 = the source's units could not be read here
+# --purge-from FILE: packages the target loses to apt purge, after the copy.
+PURGE_FROM=""
+PURGE_PATTERNS=()             # FILE's lines: globs of package names, or @old-kernels
+PURGE_NAMED=()                # the source's installed packages they match (dpkg's names)
+PURGE_SET=()                  # ...plus what apt removes with them: the whole purge (apt's names)
+PURGE_EXTRA=()                # the part of PURGE_SET no pattern named
+PURGE_UNMATCHED=()            # patterns nothing installed matches
+PURGE_KEEP=()                 # packages in PURGE_SET the run or the image needs: the gate refuses
+declare -A PURGE_SIZE=()      # package -> Installed-Size in KiB, every installed package
+PURGE_KERNEL=""               # the newest kernel version that has an image, e.g. 7.0.0-44
+PURGE_KIB=0                   # Installed-Size of PURGE_SET
+PURGE_PROBED=0                # 0 = the source's packages could not be read here
+PURGE_POLICY=0                # 1 = a policy-rc.d of this run's may be in the target
 # --preserve PATH: paths of the target's root filesystem that an --update leaves
 # as the target has them (probe_preserve, before the gate).
 PRESERVE_PATHS=()
@@ -4065,6 +4287,7 @@ while [ $# -gt 0 ]; do
         --public)         PUBLIC=1; shift ;;
         --hostname)       HOSTNAME_ARG="$2"; shift 2 ;;
         --mask)           MASK_UNITS+=("$2"); shift 2 ;;
+        --purge-from)     PURGE_FROM="$2"; shift 2 ;;
         --preserve)       PRESERVE_PATHS+=("$2"); shift 2 ;;
         --yes|-y)         ASSUME_YES=1; shift ;;
         -h|--help)
@@ -4227,6 +4450,17 @@ Other:
                               source runs for its owner and an image should not,
                               e.g. --mask nordvpnd.service --mask nordvpnd.socket;
                               "systemctl unmask UNIT" on the target undoes it.
+  --purge-from FILE           Purge the packages FILE lists from the target, by
+                              its own apt, after the copy, with the dependencies
+                              nothing else needs (--auto-remove). One pattern a
+                              line, "#" comments: a package name, a glob of one
+                              (libreoffice*), or @old-kernels for every kernel
+                              version but the newest. The summary lists the whole
+                              removal before anything is written, and the run is
+                              REFUSED if it would take the newest kernel, GRUB or
+                              dracut (under --public also the login screen and
+                              the setup wizard). The copy has to fit first: the
+                              space comes free afterwards. Not with --update.
   --brand NAME               Brand the GRUB menu title with NAME instead of the
                               target disk's reported model (useful when the medium
                               sits in a USB card reader, whose model string —
@@ -4417,10 +4651,12 @@ Examples:
   # Public image to give away, built from this machine's own disk into a
   # loop-attached file (truncate -s 24G public.img; losetup -fP --show ...);
   # its root grows to fill whatever disk it is later written to. The VPN
-  # daemon this machine runs stays installed in it, but off:
+  # daemon this machine runs stays installed in it, but off, and the packages
+  # purge-public.txt lists are purged from it:
   $0 --source /dev/nvme0n1 --target /dev/loop0 --public \\
-     --exclude-from exclude-personal.txt --mask nordvpnd.service \\
-     --mask nordvpnd.socket --mask nordvpnd-killswitch.service
+     --exclude-from exclude-personal.txt --purge-from purge-public.txt \\
+     --mask nordvpnd.service --mask nordvpnd.socket \\
+     --mask nordvpnd-killswitch.service
 
 Most options also read from the matching environment variable (SOURCE, TARGET,
 SRC_ROOT, SRC_BOOT, TGT_ROOT, TGT_BOOT, TGT_ROOT_LABEL, TGT_SWAP, EXCLUDE_FROM,
@@ -4436,6 +4672,26 @@ done
 if [ -n "$EXCLUDE_FROM" ]; then
     [ -f "$EXCLUDE_FROM" ] || die "--exclude-from file not found: $EXCLUDE_FROM"
     EXCLUDE_FROM=$(readlink -f "$EXCLUDE_FROM")
+fi
+
+# --purge-from: one pattern a line, "#" comments. What gets through ends up as
+# apt's arguments in a root shell, so a line is a package name, a glob of one,
+# or @old-kernels, and nothing else. Not with --update: every sync would copy
+# the packages back from the source only for the purge to remove them again.
+if [ -n "$PURGE_FROM" ]; then
+    [ -f "$PURGE_FROM" ] || die "--purge-from file not found: $PURGE_FROM"
+    PURGE_FROM=$(readlink -f "$PURGE_FROM")
+    while IFS= read -r purge_line || [ -n "$purge_line" ]; do
+        purge_line=${purge_line%%#*}
+        read -r purge_line <<<"$purge_line" || true
+        [ -n "$purge_line" ] || continue
+        [[ $purge_line == @old-kernels || $purge_line =~ ^[a-z0-9][a-z0-9.+*?-]*(:[a-z0-9]+)?$ ]] || \
+            die "--purge-from: \"$purge_line\" in $PURGE_FROM is neither a package name, a glob of one, nor @old-kernels."
+        PURGE_PATTERNS+=("$purge_line")
+    done < "$PURGE_FROM"
+    [ ${#PURGE_PATTERNS[@]} -gt 0 ] || die "--purge-from: $PURGE_FROM names no package."
+    [ $UPDATE -eq 0 ] || \
+        die "--purge-from removes packages from a fresh copy; under --update every sync would copy them back for the purge to remove again."
 fi
 
 # --inodes-root reaches mkfs.ext4 -N, which wants a plain count; a k/M suffix is
@@ -4691,6 +4947,8 @@ cleanup() {
     # Once teardown starts it must finish: an impatient second Ctrl+C must not
     # abort it halfway and leave the target mounted.
     trap '' HUP INT TERM
+    # A purge killed part-way never ran the trap that removes its policy-rc.d.
+    if [ "$PURGE_POLICY" -eq 1 ]; then sudo rm -f "$MNT/usr/sbin/policy-rc.d" 2>/dev/null || true; fi
     if [ "$MOUNTS_DONE" -eq 1 ]; then
         umount_tree "$SRC" || TEARDOWN_FAILED=1
         umount_tree "$MNT" || TEARDOWN_FAILED=1
@@ -5022,6 +5280,9 @@ if [ $PUBLIC -eq 1 ] && [ $MIGRATE_ROOT -eq 0 ]; then
 fi
 if [ ${#MASK_UNITS[@]} -gt 0 ] && [ $MIGRATE_ROOT -eq 0 ]; then
     die "--mask needs a root filesystem this run writes, but --target-root ($TGT_ROOT) is the source's own: the units would be masked on the source itself."
+fi
+if [ -n "$PURGE_FROM" ] && [ $MIGRATE_ROOT -eq 0 ]; then
+    die "--purge-from needs a root filesystem this run writes, but --target-root ($TGT_ROOT) is the source's own: the packages would be purged from the source itself."
 fi
 if [ ${#PRESERVE_PATHS[@]} -gt 0 ] && [ $MIGRATE_ROOT -eq 0 ]; then
     die "--preserve has nothing to protect: --target-root ($TGT_ROOT) is the source's own, so it is not copied over and everything on it stays as it is."
@@ -5501,6 +5762,7 @@ if [ ${#MASK_UNITS[@]} -gt 0 ]; then
         summary_row "" "  whether the source has these units could not be read here"
     fi
 fi
+if [ -n "$PURGE_FROM" ]; then report_purge; fi
 # --preserve: one row per path, saying whose copy the target ends up with.
 preserve_label="Preserve:"
 for preserve_path in ${PRESERVE_PATHS[@]+"${PRESERVE_PATHS[@]}"}; do
@@ -5531,6 +5793,20 @@ if [ $PUBLIC -eq 1 ]; then
             echo "  (a real run REFUSES here: the files under \"Public:\" belong to no account the image keeps)"
         else
             die "--public: the copy would carry $PUBLIC_LEFTOVER_N file(s) owned by a removed or orphaned account (listed above). Add those paths to --exclude-from and run again."
+        fi
+    fi
+fi
+# --purge-from refuses here for the same two reasons: a purge nobody could
+# preview, and one that would take what the run or the image cannot do without.
+if [ -n "$PURGE_FROM" ]; then
+    if [ "$PURGE_PROBED" -eq 0 ] && [ "$DRY_RUN" -eq 0 ]; then
+        die "--purge-from could not read the source's packages, so it cannot tell what apt would remove with the ones named."
+    fi
+    if [ ${#PURGE_KEEP[@]} -gt 0 ]; then
+        if [ "$DRY_RUN" -eq 1 ]; then
+            echo "  (a real run REFUSES here: the purge would take ${PURGE_KEEP[*]})"
+        else
+            die "--purge-from: the purge would take ${PURGE_KEEP[*]} (see \"Purge:\" above). Take the pattern that pulls them in out of $PURGE_FROM."
         fi
     fi
 fi
@@ -5836,6 +6112,11 @@ if [ "$DRY_RUN" -eq 1 ]; then
     for row in ${PUBLIC_USERS[@]+"${PUBLIC_USERS[@]}"}; do
         echo "[dry-run] would chroot: userdel $(public_field "$row" 1), then remove /etc/{passwd,shadow,group,gshadow,subuid,subgid}-"
     done
+    if [ ${#PURGE_SET[@]} -gt 0 ]; then
+        echo "[dry-run] would purge ${#PURGE_SET[@]} packages in the target, in a PID and mount namespace of its own: apt-get --auto-remove purge ${PURGE_NAMED[*]}"
+    elif [ -n "$PURGE_FROM" ] && [ "$PURGE_PROBED" -eq 0 ]; then
+        echo "[dry-run] would purge the packages of $PURGE_FROM in the target (which ones was not read here)"
+    fi
     echo "[dry-run] would chroot: grub-install --boot-directory=/boot/efi/boot (bios=$INSTALL_GRUB_BIOS efi=$INSTALL_GRUB_EFI), update-grub + update-initramfs"
 else
     # os-prober is inert on GRUB >= 2.06 unless enabled. Where the target
@@ -5844,6 +6125,7 @@ else
             "$MNT/etc/default/grub" "$MNT"/etc/default/grub.d/*.cfg; then
         echo "Warning: os-prober is enabled in the target's GRUB config; avoid concurrent installs (menus may pick up each other's disks)." >&2
     fi
+    purge_packages
     run_chroot_block
 fi
 # Register this system in the menu on the ESP -- after the chroot, which is what
@@ -5881,6 +6163,11 @@ else
     if supports_discard "$TGT_EFI"; then run sudo fstrim -v "$MNT/boot/efi" || true; fi
     if [ $UPDATE -eq 1 ]; then
         if [ $MIGRATE_ROOT -eq 1 ] && supports_discard "$TGT_ROOT"; then run sudo fstrim -v "$MNT" || true; fi
+        if [ $MIGRATE_BOOT -eq 1 ] && supports_discard "$TGT_BOOT"; then run sudo fstrim -v "$MNT/boot" || true; fi
+    elif [ -n "$PURGE_FROM" ]; then
+        # --purge-from is the other way blocks come free after a fresh mkfs,
+        # gigabytes of them: on a loop target this is what hands them back.
+        if supports_discard "$TGT_ROOT"; then run sudo fstrim -v "$MNT" || true; fi
         if [ $MIGRATE_BOOT -eq 1 ] && supports_discard "$TGT_BOOT"; then run sudo fstrim -v "$MNT/boot" || true; fi
     elif [ $MIGRATE_ROOT -eq 1 ] && [ $MIGRATE_BOOT -eq 1 ]; then
         echo "Skipping fstrim on the freshly formatted root and /boot filesystems (mkfs.ext4 already discarded them)."
