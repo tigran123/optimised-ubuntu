@@ -966,6 +966,11 @@ PUBLIC_STATE_RULES=(
     # starts one (man-db, logrotate, plocate-updatedb) under the setup wizard.
     # Without its stamp a timer just waits for its next slot.
     '- /var/lib/systemd/timers/*'
+    # locate's index of the SOURCE's file names (plocate-updatedb makes the
+    # image's own), and the charge history upower keeps per device, named after
+    # each one's serial number or Bluetooth address.
+    '- /var/lib/plocate/plocate.db'
+    '- /var/lib/upower/*'
 )
 
 # public_field <row> <n> — the nth field of a tab-separated PUBLIC_USERS row
@@ -2810,13 +2815,19 @@ purge_match() {
 #   the newest kernel, the boot loader and initramfs tools Phase 5 is about to
 #   call, under --public the login screen and the setup wizard, and, unless a
 #   pattern asked for them by name, the kernel metapackage and the microcode --
-#   and the gate refuses a run that would remove any of it. Sets PURGE_PROBED only when
-#   both steps worked: "not checked" must never pass for "nothing to purge".
+#   and the gate refuses a run that would remove any of it. It refuses as well
+#   when apt would INSTALL something to make up for the purge (PURGE_INSTALLS:
+#   its solver may, and the purge has no network). The simulation carries -y
+#   because the purge does: without it apt simulates the removal of an
+#   essential package that it then refuses for real. When apt fails, its E:
+#   lines are kept (PURGE_ERROR) instead of a bare "could not read". Sets
+#   PURGE_PROBED only when both steps worked: "not checked" must never pass for
+#   "nothing to purge".
 probe_purge() {
     local root=$1 list sim name base keep extra
     local -A named=()
     PURGE_NAMED=(); PURGE_SET=(); PURGE_EXTRA=(); PURGE_UNMATCHED=(); PURGE_KEEP=()
-    PURGE_KIB=0; PURGE_PROBED=0
+    PURGE_INSTALLS=(); PURGE_ERROR=""; PURGE_KIB=0; PURGE_PROBED=0
     [ ${#PURGE_PATTERNS[@]} -gt 0 ] || return 0
     list=$(dpkg-query --admindir="$root/var/lib/dpkg" -W \
                -f='${db:Status-Abbrev}\t${binary:Package}\t${Installed-Size}\n' 2>/dev/null |
@@ -2833,10 +2844,14 @@ probe_purge() {
               root=$1; shift
               mount -t proc proc "$root/proc" && mount --rbind /dev "$root/dev" &&
                   mount -t tmpfs tmpfs "$root/tmp" || exit 1
-              LC_ALL=C exec chroot "$root" apt-get -s -o Debug::NoLocking=1 \
+              LC_ALL=C exec chroot "$root" apt-get -s -y -o Debug::NoLocking=1 \
                   -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache= \
-                  --auto-remove purge -- "$@"' sh "$root" "${PURGE_NAMED[@]}" 2>/dev/null) || return 0
+                  --auto-remove purge -- "$@"' sh "$root" "${PURGE_NAMED[@]}" 2>&1) || {
+        PURGE_ERROR=$(grep '^E:' <<<"$sim" | head -n 3 | paste -sd' ' -) || true
+        return 0
+    }
     mapfile -t PURGE_SET < <(awk '$1 == "Purg" || $1 == "Remv" { print $2 }' <<<"$sim" | sort -u)
+    mapfile -t PURGE_INSTALLS < <(awk '$1 == "Inst" { print $2 }' <<<"$sim" | sort -u)
     [ ${#PURGE_SET[@]} -gt 0 ] || return 0
     for name in "${PURGE_NAMED[@]}"; do named[$name]=1; named[${name%%:*}]=1; done
     for name in "${PURGE_SET[@]}"; do
@@ -2846,8 +2861,10 @@ probe_purge() {
         if [ -z "${named[$name]:-}" ]; then extra=1; PURGE_EXTRA+=("$name"); fi
         keep=0
         case "$base" in
-            grub2-common|grub-pc-bin|grub-efi-amd64-bin|dracut-core) keep=1 ;;
+            # update-initramfs is in dracut, the rest of it in dracut-core.
+            grub2-common|grub-pc-bin|grub-efi-amd64-bin|dracut|dracut-core) keep=1 ;;
             gdm3|gnome-shell|gnome-initial-setup) keep=$PUBLIC ;;
+            cloud-guest-utils) if [ "$PUBLIC_GROW" = 1 ]; then keep=1; fi ;;   # growpart
             linux-image-"$PURGE_KERNEL"-*|linux-image-unsigned-"$PURGE_KERNEL"-*) keep=1 ;;
             # Refused only when no pattern asked for them: the kernel
             # metapackage (no kernel updates without it) and the microcode.
@@ -2863,7 +2880,12 @@ probe_purge() {
 report_purge() {
     local line="" name
     if [ "$PURGE_PROBED" -eq 0 ]; then
-        summary_row "Purge:" "--purge-from=$PURGE_FROM (${#PURGE_PATTERNS[@]} patterns): NOT PREVIEWED, the source's packages could not be read here"
+        if [ -n "$PURGE_ERROR" ]; then
+            summary_row "Purge:" "--purge-from=$PURGE_FROM: apt REFUSES to purge the ${#PURGE_NAMED[@]} packages it names:"
+            summary_row "" "  $PURGE_ERROR"
+        else
+            summary_row "Purge:" "--purge-from=$PURGE_FROM (${#PURGE_PATTERNS[@]} patterns): NOT PREVIEWED, the source's packages could not be read here"
+        fi
         return 0
     fi
     if [ ${#PURGE_SET[@]} -eq 0 ]; then
@@ -2889,6 +2911,9 @@ report_purge() {
     if [ ${#PURGE_KEEP[@]} -gt 0 ]; then
         summary_row "" "REFUSED: the purge would take ${PURGE_KEEP[*]}, which the run or the image needs"
     fi
+    if [ ${#PURGE_INSTALLS[@]} -gt 0 ]; then
+        summary_row "" "REFUSED: to make up for the purge apt would INSTALL ${PURGE_INSTALLS[*]}"
+    fi
 }
 
 # purge_packages — --purge-from, on the mounted target, before Phase 5 (whose
@@ -2903,19 +2928,21 @@ report_purge() {
 #   where it sees no process but its own, and a mount namespace whose mounts
 #   (private by default under unshare) vanish with it, leaving nothing to
 #   unmount. /run is an EMPTY tmpfs, and that is essential rather than tidy:
-#   in a PID namespace systemctl no longer recognises the chroot (PID 1's root
-#   IS the chroot), and with the host's /run bound in it would reach the
-#   host's systemd and stop the host's units. policy-rc.d (exit 101) refuses
-#   every service action a script asks for; one the target already has is left
-#   in charge. /tmp is a tmpfs so nothing of the purge stays in the image, and
-#   apt is told to write no package cache for the same reason. The kernel's
+#   the host's /run holds the sockets of the host's systemd and D-Bus, and a
+#   script that reached them would be stopping the build host's services.
+#   policy-rc.d (exit 101) refuses every service action a script asks for; one
+#   the target already has is left in charge. /tmp is a tmpfs so nothing of the
+#   purge stays in the image, and apt is told to write no package cache for
+#   the same reason. Its environment is emptied, because under sudo apt
+#   records SUDO_USER in the target's /var/log/apt/history.log as
+#   "Requested-By:", the builder's account name. The kernel's
 #   linux-check-removal passes without asking in a chroot, so the build host
 #   may run the very version being purged. Reads MNT, PURGE_NAMED, PURGE_SET.
 purge_packages() {
     [ ${#PURGE_SET[@]} -gt 0 ] || return 0
     info "Purging ${#PURGE_SET[@]} packages in the target (--purge-from)..."
     # Ours to remove if the run is killed before the script below does it.
-    if ! sudo test -e "$MNT/usr/sbin/policy-rc.d"; then PURGE_POLICY=1; fi
+    if ! sudo test -e "$MNT/usr/sbin/policy-rc.d"; then PURGE_POLICY=1; PURGE_POLICY_MADE=1; fi
     if ! sudo unshare --mount --pid --fork --kill-child /bin/bash -s -- "$MNT" "${PURGE_NAMED[@]}" <<'EOF'
 set -e
 mnt=$1; shift
@@ -2930,7 +2957,8 @@ if [ ! -e "$policy" ]; then
     chmod 755 "$policy"
     trap 'rm -f "$policy"' EXIT
 fi
-LC_ALL=C DEBIAN_FRONTEND=noninteractive chroot "$mnt" apt-get -y -o Dpkg::Use-Pty=0 \
+env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root TERM=dumb LC_ALL=C DEBIAN_FRONTEND=noninteractive \
+    chroot "$mnt" apt-get -y -o Dpkg::Use-Pty=0 \
     -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache= --auto-remove purge -- "$@"
 EOF
     then
@@ -3770,6 +3798,9 @@ verify_public() {
         sudo test -s "$MNT$GROW_ROOT_UNIT" &&
             sudo test -L "$MNT/etc/systemd/system/sysinit.target.wants/${GROW_ROOT_UNIT##*/}"
     }
+    no_log_file() {
+        [ -z "$(sudo find "$MNT/var/log" -xdev -type f -print -quit 2>/dev/null)" ]
+    }
     setup_initramfs_ok() {
         [ "$(sudo readlink "$MNT$SETUP_INITRAMFS_LINK")" = "$SETUP_INITRAMFS_CONF" ] &&
             sudo grep -q -- "-v lo=$PUBLIC_UID_MIN -v hi=$PUBLIC_UID_MAX " "$MNT$SETUP_INITRAMFS_UNIT" &&
@@ -3824,6 +3855,7 @@ verify_public() {
         vcheck "the setup wizard rebuilds no initramfs ($SETUP_INITRAMFS_UNIT enabled, $SETUP_INITRAMFS_LINK a link into /run)" setup_initramfs_ok
     fi
     vcheck "no timer stamp of the source's (no daily job is overdue at first boot)" nothing_in "$MNT/var/lib/systemd/timers"
+    vcheck "no log file: not the source's, and not this build's" no_log_file
     if [ "$PUBLIC_GROW" = 1 ]; then
         vcheck "the root grows to fill its disk at first boot ($GROW_ROOT_UNIT, enabled)" grow_root_enabled
     fi
@@ -4017,6 +4049,9 @@ verify_install() {
         purge_left=$(purge_still_installed | head -n 3 | paste -sd' ' -) || true
         vcheck "none of the ${#PURGE_SET[@]} purged packages is left in the target${purge_left:+ ($purge_left ...)} (--purge-from)" \
             test -z "$purge_left"
+        if [ "$PURGE_POLICY_MADE" -eq 1 ]; then
+            vcheck "the purge's policy-rc.d is gone again" sudo test ! -e "$MNT/usr/sbin/policy-rc.d"
+        fi
     fi
     local kept
     for kept in ${PRESERVE_PATHS[@]+"${PRESERVE_PATHS[@]}"}; do
@@ -4230,11 +4265,14 @@ PURGE_SET=()                  # ...plus what apt removes with them: the whole pu
 PURGE_EXTRA=()                # the part of PURGE_SET no pattern named
 PURGE_UNMATCHED=()            # patterns nothing installed matches
 PURGE_KEEP=()                 # packages in PURGE_SET the run or the image needs: the gate refuses
+PURGE_INSTALLS=()             # packages apt would INSTALL to make up for the purge: refused too
+PURGE_ERROR=""                # why the preview failed, in apt's words
 declare -A PURGE_SIZE=()      # package -> Installed-Size in KiB, every installed package
 PURGE_KERNEL=""               # the newest kernel version that has an image, e.g. 7.0.0-44
 PURGE_KIB=0                   # Installed-Size of PURGE_SET
 PURGE_PROBED=0                # 0 = the source's packages could not be read here
 PURGE_POLICY=0                # 1 = a policy-rc.d of this run's may be in the target
+PURGE_POLICY_MADE=0           # 1 = the purge wrote one (verify_install() checks it is gone)
 # --preserve PATH: paths of the target's root filesystem that an --update leaves
 # as the target has them (probe_preserve, before the gate).
 PRESERVE_PATHS=()
@@ -5808,13 +5846,16 @@ fi
 # preview, and one that would take what the run or the image cannot do without.
 if [ -n "$PURGE_FROM" ]; then
     if [ "$PURGE_PROBED" -eq 0 ] && [ "$DRY_RUN" -eq 0 ]; then
+        [ -z "$PURGE_ERROR" ] || die "--purge-from: apt refuses this purge on the source's own packages: $PURGE_ERROR"
         die "--purge-from could not read the source's packages, so it cannot tell what apt would remove with the ones named."
     fi
-    if [ ${#PURGE_KEEP[@]} -gt 0 ]; then
+    if [ $((${#PURGE_KEEP[@]} + ${#PURGE_INSTALLS[@]})) -gt 0 ]; then
         if [ "$DRY_RUN" -eq 1 ]; then
-            echo "  (a real run REFUSES here: the purge would take ${PURGE_KEEP[*]})"
-        else
+            echo "  (a real run REFUSES here: see the REFUSED line(s) under \"Purge:\")"
+        elif [ ${#PURGE_KEEP[@]} -gt 0 ]; then
             die "--purge-from: the purge would take ${PURGE_KEEP[*]} (see \"Purge:\" above). Take the pattern that pulls them in out of $PURGE_FROM."
+        else
+            die "--purge-from: apt would install ${PURGE_INSTALLS[*]} to make up for the purge, and the purge has no network. Take the pattern that causes it out of $PURGE_FROM."
         fi
     fi
 fi
@@ -6135,6 +6176,10 @@ else
     fi
     purge_packages
     run_chroot_block
+    # The copy brought no log file (PUBLIC_STATE_RULES), and the purge and the
+    # chroot have just written some: apt's history and terminal log, dpkg.log,
+    # whatever the package scripts keep. An image has no history.
+    if [ "$PUBLIC" -eq 1 ]; then sudo find "$MNT/var/log" -xdev -type f -delete; fi
 fi
 # Register this system in the menu on the ESP -- after the chroot, which is what
 # puts GRUB's boot directory there. Prints what it would write in a dry run.
