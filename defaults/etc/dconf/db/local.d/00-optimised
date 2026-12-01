@@ -18,6 +18,19 @@ enable-animations=false
 # Terminus is a bitmap font and smears at any other. A scale picked in
 # Settings > Display is stored in ~/.config/monitors.xml and still wins.
 scaling-factor=uint32 1
+show-battery-percentage=true
+
+# Nothing dims, blanks or suspends by itself, on battery or on mains, and a
+# low battery does not switch the power mode. With blanking off the screen
+# never locks by itself either: Ctrl+Alt+L locks it.
+[org/gnome/desktop/session]
+idle-delay=uint32 0
+
+[org/gnome/settings-daemon/plugins/power]
+idle-dim=false
+power-saver-profile-on-low-battery=false
+sleep-inactive-ac-type='nothing'
+sleep-inactive-battery-type='nothing'
 
 [org/gnome/desktop/privacy]
 remember-recent-files=false
@@ -68,6 +81,8 @@ natural-scroll=false
 # Alt+Shift switches keyboard layouts and right Alt is Compose. Settings has
 # no way to choose the Alt+Shift toggle, which is why it is set here; the
 # layouts themselves are left to the setup wizard. Each window keeps its own.
+# xkb-options only reaches an account through xkb-options-default.service:
+# gsd-keyboard would otherwise hide it behind the system's own XKB options.
 [org/gnome/desktop/input-sources]
 xkb-options=['grp:alt_shift_toggle', 'compose:ralt']
 per-window=true

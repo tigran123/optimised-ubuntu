@@ -23,7 +23,8 @@ The tree below mirrors `/`: each file goes to the same path without the leading
 | `etc/skel/.inputrc` | vi editing mode in bash and every other readline program |
 | `etc/skel/.config/terminator/config` | Terminator in Terminus Bold 14, full screen, with no title bar or scroll bar, 5000 lines of scrollback, and Alt+1…9 to switch tabs |
 | `etc/dconf/profile/user` | puts the system database `local` underneath each user's own settings |
-| `etc/dconf/db/local.d/00-optimised` | the desktop defaults: wallpaper, every monitor at 100% (Terminus is a bitmap font), blue accent, no animations, dock, night light, the source account's keys (Alt+Shift to switch layouts and right Alt for Compose, Super+Up/Down to maximize, Ctrl+Left/Right for workspaces, Ctrl+F9 for Terminator, Ctrl+F10 for the browser, the Ctrl+Alt launchers), no tiling assistant, and the rest (see the file) |
+| `etc/dconf/db/local.d/00-optimised` | the desktop defaults: wallpaper, every monitor at 100% (Terminus is a bitmap font), blue accent, no animations, dock, night light, the battery percentage in the top bar, nothing that dims, blanks or suspends by itself, the source account's keys (Alt+Shift to switch layouts and right Alt for Compose, Super+Up/Down to maximize, Ctrl+Left/Right for workspaces, Ctrl+F9 for Terminator, Ctrl+F10 for the browser, the Ctrl+Alt launchers), no tiling assistant, and the rest (see the file) |
+| `etc/systemd/user/xkb-options-default.service` | the keyboard options of `00-optimised` as the account's own setting, written once before its first session starts (see below) |
 | `usr/share/backgrounds/Ravnina.jpg` | the wallpaper (3840×2160) |
 | `usr/share/gnome-background-properties/optimised-ubuntu-wallpapers.xml` | lists the wallpaper in Settings → Appearance, so it can be chosen again after a change |
 
@@ -44,10 +45,23 @@ sudo apt install fonts-terminus-otb
 cd ~/u26/optimised-ubuntu/defaults
 find etc usr -type f | while read -r f; do sudo install -D -m 644 "$f" "/$f"; done
 sudo dconf update
+sudo systemctl --global enable xkb-options-default.service
 ```
 
 `dconf update` compiles `local.d/` into `/etc/dconf/db/local`, which is what
 sessions actually read. Run it again after any edit to `00-optimised`.
+
+`systemctl --global enable` links the unit into
+`/etc/systemd/user/graphical-session-pre.target.wants/`, so it runs in every
+account's session. It exists because the keyboard options are the one default
+that does not reach an account by itself. At login `gsd-keyboard` copies the
+system's XKB options (`/etc/default/keyboard`) into any account that has none
+of its own, and that copy hides the dconf default. With two layouts the
+system's options are never empty: `keyboard-configuration` writes
+`grp_led:scroll`, and the first-boot wizard's keyboard page rewrites the file
+without a toggle or a Compose key whatever it held. The unit writes the
+default into the account before its first session starts, so nothing is left
+to copy. It leaves alone an account whose options already differ.
 
 To check the compiled database without a new account:
 
@@ -64,7 +78,6 @@ around, log out, then `sudo deluser --remove-home dtest`.
 `optional/10-personal` holds settings from the source account that suit one
 person, one screen or one keyboard rather than everybody:
 - text scaling and pointer size
-- no screen blanking or suspend
 - the gb + ru phonetic layouts
 - the Evince view
 
@@ -74,5 +87,6 @@ into `00-optimised`, or install the whole file next to it, then run
 
 ## Undoing
 
-Delete the installed files, and also `/etc/dconf/db/local`: `dconf update`
-does not remove a database whose `.d` directory has gone.
+Run `sudo systemctl --global disable xkb-options-default.service`, delete the
+installed files, and also `/etc/dconf/db/local`: `dconf update` does not
+remove a database whose `.d` directory has gone.

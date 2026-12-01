@@ -8,13 +8,6 @@
 text-scaling-factor=1.25
 cursor-size=32
 
-# Never blank the screen, and never suspend on mains power.
-[org/gnome/desktop/session]
-idle-delay=uint32 0
-
-[org/gnome/settings-daemon/plugins/power]
-sleep-inactive-ac-type='nothing'
-
 # UK and Russian phonetic layouts. 00-optimised already has the keys that
 # switch between them (Alt+Shift) and Compose on right Alt.
 [org/gnome/desktop/input-sources]

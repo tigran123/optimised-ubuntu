@@ -1,0 +1,29 @@
+# Start a new account with the keyboard options of 00-optimised (Alt+Shift
+# switches layouts, right Alt is Compose) as its own setting, once.
+#
+# The dconf default alone does not reach an account on Ubuntu. At login
+# gsd-keyboard copies the system's XKB options into any account that has no
+# xkb-options of its own, and that copy then hides the default. The system's
+# options are never empty with two layouts: keyboard-configuration writes
+# "grp_led:scroll", and the first-boot wizard's keyboard page rewrites
+# /etc/default/keyboard without the toggle or Compose whatever was there.
+#
+# So this writes the default into the account first-hand, after the wizard's
+# hand-over and before the session (and gsd-keyboard) starts. An account whose
+# options already differ from the default is left alone, and so is everything
+# when no system database sets a default.
+
+[Unit]
+Description=Give a new account the default keyboard options
+After=gnome-initial-setup-copy-worker.service
+Before=graphical-session-pre.target
+ConditionUser=!@system
+ConditionEnvironment=XDG_SESSION_CLASS=user
+ConditionPathExists=!%E/xkb-options-default-done
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'k=/org/gnome/desktop/input-sources/xkb-options; d=$$(dconf read -d $$k); [ -n "$$d" ] || exit 0; [ "$$(dconf read $$k)" != "$$d" ] || dconf write $$k "$$d" || exit; : > "$$1"' sh %E/xkb-options-default-done
+
+[Install]
+WantedBy=graphical-session-pre.target
