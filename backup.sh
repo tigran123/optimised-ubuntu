@@ -87,7 +87,7 @@ sudo mount -r -o noatime "$SRC_DATA" "$RAW"
     ./install.sh --source /dev/nvme0n1 \
                  --target-bios-boot /dev/sdc1 --target-efi /dev/sdc2 --target-root /dev/sdc3  \
                  --remap /data/disk1=/dev/sda1 --remap /data/disk2=/dev/sdb1 --remap /data/disk3=/dev/sdc4 --remap /data/disk4=/dev/sde1 \
-                 --update --no-trim --yes
+                 --update --yes
     sync_data /dev/sdc4 "$DST_SDC"
 ) >"$LOGS/sdc.log" 2>&1 </dev/null &
 PID_SDC=$!
@@ -98,7 +98,7 @@ PID_SDC=$!
     ./install.sh --source /dev/nvme0n1 \
                  --target-bios-boot /dev/sdf1 --target-efi /dev/sdf2 --target-root /dev/sdf3 \
                  --remap /data/disk1=none --remap /data/disk2=none --remap /data/disk3=/dev/sdf6 --remap /data/disk4=none \
-                 --update --no-trim --keep-efi --yes
+                 --update --keep-efi --yes
     sync_data /dev/sdf6 "$DST_SDF"
 ) >"$LOGS/sdf.log" 2>&1 </dev/null &
 PID_SDF=$!
