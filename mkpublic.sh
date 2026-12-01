@@ -20,7 +20,7 @@ set -euo pipefail
 # The device name is this machine's own.
 
 SRC_DISK=/dev/nvme0n1
-BUILD_SIZE=24G   # the image install.sh fills: the source's 20 GiB, before the purge
+BUILD_SIZE=24G   # the image install.sh fills: the source's 19 GiB, before the purge
 SIZE=14G         # the image as published: RELEASE-NOTES.md promises it fits a 16 GB disk
 MIN_FREE=2G      # ...and what its root must still have free then, with this many
 MIN_INODES=100000   # inodes: shrinking takes inodes away with the block groups

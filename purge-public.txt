@@ -5,7 +5,7 @@
 # else needs, and the summary lists the whole removal before anything is
 # written. Sizes are what each line freed in v1.3, those dependencies included.
 #
-# With all of it the image holds about 9 GiB instead of 20, which is what lets
+# With all of it the image holds about 9 GiB instead of 19, which is what lets
 # mkpublic.sh shrink it to fit a 16 GB card.
 
 # Development kits. The NVIDIA driver itself stays: this is only the CUDA
@@ -16,9 +16,8 @@ nvidia-cuda-*
 gfortran*
 libboost*-dev
 
-# Applications (GiB): zoom 0.9, Stellarium 0.8,
-# LibreOffice 0.5, deskreen 0.4, calibre 0.4, VirtualBox 0.2,
-# pandoc 0.2, qemu-user 0.1.
+# Applications (GiB): zoom 0.9, Stellarium 0.8, LibreOffice 0.5, deskreen 0.4,
+# calibre 0.4, VirtualBox 0.2, pandoc 0.2, qemu-user 0.1.
 zoom
 stellarium*
 libreoffice*
