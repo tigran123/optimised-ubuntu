@@ -960,6 +960,11 @@ PUBLIC_STATE_RULES=(
     '- /var/backups/*'
     '- /var/lib/systemd/coredump/*'
     '- /var/spool/cups/[cd]*'
+    # When each daily job last ran -- on the source. Left in, they are all
+    # overdue at the first boot, and every clock step or time zone change there
+    # starts one (man-db, logrotate, plocate-updatedb) under the setup wizard.
+    # Without its stamp a timer just waits for its next slot.
+    '- /var/lib/systemd/timers/*'
 )
 
 # public_field <row> <n> — the nth field of a tab-separated PUBLIC_USERS row
@@ -1318,13 +1323,14 @@ hosts_stock() {
 #   first boot, the netplan files naming this machine's interfaces set aside as
 #   *.yaml.backup, GNOME Initial Setup run once rather than twice (see
 #   GIS_FIRST_LOGIN_DROPIN), nouveau for a card the source's NVIDIA driver
-#   cannot drive (NVIDIA_FALLBACK_CONF), and the root grown to fill its disk at
+#   cannot drive (NVIDIA_FALLBACK_CONF), no initramfs rebuild under the setup
+#   wizard (SETUP_INITRAMFS_UNIT), and the root grown to fill its disk at
 #   first boot (GROW_ROOT_UNIT). A name of its own also takes PRETTY_HOSTNAME
 #   out of /etc/machine-info, which GNOME would otherwise go on showing as the
 #   device name. Reads MNT, HOSTNAME_NEW, PUBLIC, PUBLIC_NETPLAN, PUBLIC_NVIDIA,
-#   PUBLIC_GROW.
+#   PUBLIC_GROW, PUBLIC_UID_MIN/_MAX; sets SETUP_INITRAMFS_DONE.
 write_identity() {
-    local f
+    local f text
     if [ -n "$HOSTNAME_NEW" ]; then
         info "Hostname: $HOSTNAME_NEW"
         printf '%s\n' "$HOSTNAME_NEW" | sudo tee "$MNT/etc/hostname" >/dev/null
@@ -1371,6 +1377,21 @@ write_identity() {
         sudo mkdir -p "$MNT${NVIDIA_FALLBACK_CONF%/*}"
         printf '%s\n' "$NVIDIA_FALLBACK_TEXT" | sudo tee "$MNT$NVIDIA_FALLBACK_CONF" >/dev/null
         sudo chmod 644 "$MNT$NVIDIA_FALLBACK_CONF"
+    fi
+    # The link is ours to make only where there is no such file: one of the
+    # source's own (initramfs-tools ships it) holds its owner's settings.
+    if sudo test -e "$MNT$SETUP_INITRAMFS_LINK" && ! sudo test -L "$MNT$SETUP_INITRAMFS_LINK"; then
+        info "Setup wizard: ${SETUP_INITRAMFS_LINK#/} is the source's own file and stays (the wizard's initramfs rebuild is not skipped)."
+    else
+        info "Setup wizard: no initramfs rebuild while it runs (${SETUP_INITRAMFS_UNIT#/})."
+        sudo mkdir -p "$MNT${SETUP_INITRAMFS_LINK%/*}"
+        sudo ln -sfn "$SETUP_INITRAMFS_CONF" "$MNT$SETUP_INITRAMFS_LINK"
+        text=${SETUP_INITRAMFS_TEXT//@LO@/$PUBLIC_UID_MIN}
+        printf '%s\n' "${text//@HI@/$PUBLIC_UID_MAX}" | sudo tee "$MNT$SETUP_INITRAMFS_UNIT" >/dev/null
+        sudo chmod 644 "$MNT$SETUP_INITRAMFS_UNIT"
+        sudo mkdir -p "$MNT/etc/systemd/system/multi-user.target.wants"
+        sudo ln -sfn "$SETUP_INITRAMFS_UNIT" "$MNT/etc/systemd/system/multi-user.target.wants/${SETUP_INITRAMFS_UNIT##*/}"
+        SETUP_INITRAMFS_DONE=1
     fi
     [ "$PUBLIC_GROW" = 1 ] || return 0
     info "First boot: the root grows to fill its disk (${GROW_ROOT_UNIT#/})."
@@ -1458,6 +1479,46 @@ NVIDIA_FALLBACK_TEXT=$(cat <<'EOF'
 # loading. So that driver is tried once per boot, and if it will not load,
 # nouveau is loaded instead. Deleting this file undoes that.
 install nvidia [ ! -e /etc/initrd-release ] && [ ! -e /run/nvidia-fallback ] && { /sbin/modprobe --ignore-install nvidia $CMDLINE_OPTS || { : >/run/nvidia-fallback; /sbin/modprobe -C /dev/null nouveau; false; }; }
+EOF
+)
+
+# SETUP_INITRAMFS_UNIT — the setup wizard of a --public image must not rebuild
+#   the initramfs. Its keyboard page runs dpkg-reconfigure
+#   keyboard-configuration, whose postinst asks for a rebuild only to put the
+#   chosen keymap into the early console. With dracut that is minutes of I/O on
+#   a slow stick or card, and the wizard's last page creates the account
+#   synchronously meanwhile: on the T450s this was found on, adduser alone took
+#   58 s, the wizard looked hung, and killing it there left an account with no
+#   password -- after which GDM never offers the wizard again. update-initramfs
+#   sources SETUP_INITRAMFS_LINK when it is readable, and update_initramfs=no
+#   makes "-u" a no-op. So the link points into /run, and the unit makes its
+#   target only on a boot that starts with no account in the UID range, which
+#   is exactly when GDM runs the wizard. On every other boot the link dangles,
+#   so nothing has to be lifted afterwards. A new kernel is not affected: its
+#   postinst hook calls dracut itself. The directory in /run stays root's own,
+#   the file being sourced by root. @LO@ and @HI@ become PUBLIC_UID_MIN/_MAX.
+SETUP_INITRAMFS_UNIT=/etc/systemd/system/setup-initramfs.service
+SETUP_INITRAMFS_LINK=/etc/initramfs-tools/update-initramfs.conf
+SETUP_INITRAMFS_CONF=/run/setup-initramfs/update-initramfs.conf
+SETUP_INITRAMFS_TEXT=$(cat <<'EOF'
+# Written by install.sh --public. While this system has no account, the setup
+# wizard is about to run, and its keyboard page asks for an initramfs rebuild
+# that takes minutes on slow media and starves the wizard's last step.
+# /etc/initramfs-tools/update-initramfs.conf is a link to the file made here,
+# so that rebuild is skipped on such a boot and on no other. Deleting the link
+# undoes this.
+[Unit]
+Description=Skip initramfs rebuilds while the setup wizard runs
+ConditionPathIsSymbolicLink=/etc/initramfs-tools/update-initramfs.conf
+Before=display-manager.service
+
+[Service]
+Type=oneshot
+ExecCondition=/usr/bin/awk -F: -v lo=@LO@ -v hi=@HI@ '$$3 ~ /^[0-9]+$$/ && $$3 + 0 >= lo && $$3 + 0 <= hi { f = 1 } END { exit f }' /etc/passwd
+ExecStart=/bin/sh -c 'mkdir -p /run/setup-initramfs && echo update_initramfs=no >/run/setup-initramfs/update-initramfs.conf'
+
+[Install]
+WantedBy=multi-user.target
 EOF
 )
 
@@ -3498,6 +3559,11 @@ verify_public() {
         sudo test -s "$MNT$GROW_ROOT_UNIT" &&
             sudo test -L "$MNT/etc/systemd/system/sysinit.target.wants/${GROW_ROOT_UNIT##*/}"
     }
+    setup_initramfs_ok() {
+        [ "$(sudo readlink "$MNT$SETUP_INITRAMFS_LINK")" = "$SETUP_INITRAMFS_CONF" ] &&
+            sudo grep -q -- "-v lo=$PUBLIC_UID_MIN -v hi=$PUBLIC_UID_MAX " "$MNT$SETUP_INITRAMFS_UNIT" &&
+            sudo test -L "$MNT/etc/systemd/system/multi-user.target.wants/${SETUP_INITRAMFS_UNIT##*/}"
+    }
     no_unit_runs_as_them() {
         [ -n "$PUBLIC_WHO" ] || return 0
         ! sudo grep -rqE "^[[:space:]]*(User|Group)=($PUBLIC_WHO)[[:space:]]*$" "$MNT/etc/systemd/system"
@@ -3543,6 +3609,10 @@ verify_public() {
     vcheck "no SSH host key (the first boot makes them)" no_host_keys
     vcheck "no /etc/machine-info (its pretty hostname would name this machine)" sudo test ! -e "$MNT/etc/machine-info"
     vcheck "GNOME Initial Setup runs once ($GIS_FIRST_LOGIN_DROPIN)" sudo test -s "$MNT$GIS_FIRST_LOGIN_DROPIN"
+    if [ "$SETUP_INITRAMFS_DONE" = 1 ]; then
+        vcheck "the setup wizard rebuilds no initramfs ($SETUP_INITRAMFS_UNIT enabled, $SETUP_INITRAMFS_LINK a link into /run)" setup_initramfs_ok
+    fi
+    vcheck "no timer stamp of the source's (no daily job is overdue at first boot)" nothing_in "$MNT/var/lib/systemd/timers"
     if [ "$PUBLIC_GROW" = 1 ]; then
         vcheck "the root grows to fill its disk at first boot ($GROW_ROOT_UNIT, enabled)" grow_root_enabled
     fi
@@ -3921,6 +3991,7 @@ PUBLIC_FILTERS=()
 PUBLIC_WHO=""                 # "name|uid|group..." -- a regex of who is removed
 PUBLIC_RESOLVER=""            # what answers for the hostname without /etc/hosts, if anything
 PUBLIC_GROW=""                # 1 = the root grows at first boot; 0 = the source cannot; "" = not read
+SETUP_INITRAMFS_DONE=0        # 1 = write_identity() wrote SETUP_INITRAMFS_UNIT and its link
 PUBLIC_NVIDIA=""              # 1 = the source has the proprietary NVIDIA module; 0 = it has none; "" = not read
 # The hostname this run stamps on the target: --hostname, else "ubuntu" under
 # --public, else -- under --update -- the one the target already wears
@@ -4124,6 +4195,9 @@ Other:
                               out: a comment would still name your disks and
                               homes), and netplan files naming
                               this machine's interfaces become *.yaml.backup.
+                              The setup wizard rebuilds no initramfs and no
+                              daily job is overdue at the first boot: both
+                              starve the wizard on slow media.
                               Written whole onto a bigger disk (dd, GNOME
                               Disks), the image grows its root to fill that
                               disk at first boot (needs growpart, from
@@ -5720,6 +5794,7 @@ if [ "$DRY_RUN" -eq 1 ]; then
     if [ "$PUBLIC" -eq 1 ]; then
         echo "[dry-run] would write hostname \"$HOSTNAME_NEW\", Ubuntu's stock /etc/hosts (no 127.0.1.1 line) and machine-id \"uninitialized\""
         echo "[dry-run] would write $GIS_FIRST_LOGIN_DROPIN (GNOME Initial Setup once, at the login screen)"
+        echo "[dry-run] would write and enable $SETUP_INITRAMFS_UNIT, and link $SETUP_INITRAMFS_LINK into /run (no initramfs rebuild while the setup wizard runs)"
         case "$PUBLIC_GROW" in
             1) echo "[dry-run] would write and enable $GROW_ROOT_UNIT (the root grows to fill its disk at first boot)" ;;
             0) echo "[dry-run] would NOT write $GROW_ROOT_UNIT: the source has no growpart or systemd-growfs-root" ;;
