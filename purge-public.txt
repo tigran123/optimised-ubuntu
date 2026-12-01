@@ -16,20 +16,16 @@ nvidia-cuda-*
 gfortran*
 libboost*-dev
 
-# Applications (GiB): zoom 0.9, 4K Video Downloader+ 0.9, Stellarium 0.8,
-# LibreOffice 0.5, deskreen 0.4, calibre 0.4, MarkText 0.3, VirtualBox 0.2,
-# pandoc 0.2, maxima and wxMaxima 0.2, qemu-user 0.1.
+# Applications (GiB): zoom 0.9, Stellarium 0.8,
+# LibreOffice 0.5, deskreen 0.4, calibre 0.4, VirtualBox 0.2,
+# pandoc 0.2, qemu-user 0.1.
 zoom
-4kvideodownloaderplus
 stellarium*
 libreoffice*
 deskreen*
 calibre*
-marktext
 virtualbox*
 pandoc*
-maxima*
-wxmaxima*
 qemu-user*
 
 # Every kernel but the newest: its image, modules, tools, headers and the
