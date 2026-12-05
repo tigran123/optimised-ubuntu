@@ -9,6 +9,11 @@ set -euo pipefail
 # The T7's data partition is mirrored afterwards, never alongside (see backup.sh).
 # Run from a third system, with neither the T7 nor the internal disks in use.
 #
+# van itself has been managed by hand since 2026-12-05: its system has drifted
+# too far from the workstation's to be synced, so this is no longer run on it.
+# The pair is kept as the worked example for a machine of that kind (dragon,
+# next), and names the disks van has now.
+#
 #     restore-van.sh [install.sh options]
 #
 # --dry-run is passed on like any other option, and skips the data mirror too.
@@ -18,7 +23,7 @@ set -euo pipefail
 # are numbered in probe order.
 
 T7="usb-Samsung_PSSD_T7_S6U9NS0R909911H-0:0"
-SSD="ata-Acer_SSD_SA100_960GB_ASAA46060100520"
+SSD="ata-SAMSUNG_MZ7LH960HAJR-00005_S45NNA0M835573"
 NVME="nvme-SAMSUNG_MZVLB1T0HBLR-00000_S4GJNX0R124520"
 
 # part <disk id> <n> -- the device node of that disk's partition n. Dies when
