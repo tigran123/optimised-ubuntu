@@ -162,6 +162,16 @@ grub-install --target=x86_64-efi --efi-directory=/boot/efi \
 
 `--boot-directory=/boot/efi/boot` is the whole trick: both payloads get their `$prefix` pointed at `/boot/grub` **on the ESP**, so `/boot/efi/boot/grub` is the real `/boot/grub` for BIOS and UEFI alike. Because the boot directory sits on the ESP itself, `grub-install` embeds a device-relative prefix in the EFI image — so there is no routing stub to write, and an ESP built this way holds `EFI/BOOT/BOOTX64.EFI` and no `EFI/BOOT/grub.cfg`. (Delete a stale one from an older build; nothing reads it.)
 
+Ubuntu's GRUB packages must not reinstall GRUB behind your back when they are upgraded. Their scripts do so only when they find a stock core image in `/boot/grub`, so remove those images. The grub-pc answer naming the source machine's disks goes as well:
+
+```bash
+rm -f /boot/grub/core.img /boot/grub/i386-pc/core.img /boot/grub/x86_64-efi/core.efi
+printf '%s\n' 'grub-pc grub-pc/install_devices multiselect' \
+              'grub-pc grub-pc/install_devices_disks_changed multiselect' | debconf-set-selections
+```
+
+From then on, a GRUB package upgrade changes nothing on the ESP until the two `grub-install` commands above are run again. `install.sh` automates that with an apt hook, `/etc/apt/esp-grub-update`, which reruns them whenever the GRUB packages are newer than the versions it lists in `boot/grub/versions` on the ESP. See `README.md`.
+
 **2. Write the Master Menu**
 
 If Canonical's script recreated the `ubuntu` directory, purge it, then write the menu that GRUB will actually read.

@@ -2957,7 +2957,7 @@ if [ ! -e "$policy" ]; then
     chmod 755 "$policy"
     trap 'rm -f "$policy"' EXIT
 fi
-env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root TERM=dumb LC_ALL=C DEBIAN_FRONTEND=noninteractive \
+env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root TERM=dumb LC_ALL=C DEBIAN_FRONTEND=noninteractive ESP_GRUB_UPDATE=off \
     chroot "$mnt" apt-get -y -o Dpkg::Use-Pty=0 \
     -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache= --auto-remove purge -- "$@"
 EOF
@@ -3094,6 +3094,199 @@ rewrite_grub_distributor() {
 # deploying amd64 never has to make.
 MEMTEST_IMAGE=mt86+x64
 MEMTEST_TITLE="Memory test (memtest86+)"
+
+# ESP_GRUB_SCRIPT — GRUB package upgrades must reach the ESP, and Ubuntu's own
+#   package scripts cannot do it: they reinstall GRUB the stock way, into
+#   /boot/grub, and only when they find a core image there from an earlier
+#   stock install (grub-pc: /boot/grub/i386-pc/core.img, to the disks in the
+#   grub-pc/install_devices answer; grub-efi-amd64-signed:
+#   /boot/grub/x86_64-efi/core.efi, adding an NVRAM entry first in BootOrder).
+#   Left to them, a clone either never updates its GRUB or is moved onto the
+#   stock menu behind this toolkit's back. So run_chroot_block() removes those
+#   core images, and apt runs this script after every dpkg run instead
+#   (ESP_GRUB_APT_CONF). It reinstalls a platform listed in ESP_GRUB_LIST on
+#   the ESP when the target's package is newer than the version listed, with
+#   the same grub-install as run_chroot_block(). The list lives on the ESP
+#   because the GRUB there belongs to the disk, and it never downgrades,
+#   because several slots may share that ESP. BIOS GRUB goes to the disk that
+#   holds the ESP, so run_chroot_block() lists i386-pc only when that is where
+#   it put it. In /etc, as everything else this script adds: /usr/local is
+#   often a bind from a data partition, which would hide a file written there.
+ESP_GRUB_SCRIPT=/etc/apt/esp-grub-update
+ESP_GRUB_APT_CONF=/etc/apt/apt.conf.d/90esp-grub
+ESP_GRUB_LIST=boot/grub/versions
+ESP_GRUB_TEXT=$(cat <<'EOF'
+#!/bin/sh
+# From install.sh (optimised-ubuntu), which puts it on every system it
+# installs. It needs nothing from install.sh afterwards, so it serves a system
+# managed by hand just as well. GRUB on this system boots from the ESP: its
+# boot directory is /boot/efi/boot/grub for BIOS and UEFI alike, and the UEFI
+# loader is EFI/BOOT/BOOTX64.EFI. The GRUB packages' own scripts install only
+# into /boot/grub, so apt runs this after every dpkg run instead
+# (/etc/apt/apt.conf.d/90esp-grub). It reinstalls each platform listed in
+# boot/grub/versions on the ESP whose package is now newer than the version
+# listed there. It never installs an older one, since several systems may
+# share the ESP.
+#
+#   esp-grub-update [--dry-run]          what apt runs; --dry-run changes nothing
+#   esp-grub-update --force [--dry-run]  reinstall every platform the ESP
+#                                        carries, listed or not: to adopt an ESP
+#                                        with no list, or to repair one
+#   esp-grub-update --record PLATFORM    list PLATFORM at the installed
+#                                        package's version (install.sh does,
+#                                        after its own grub-install)
+#
+# ESP_GRUB_UPDATE=off in the environment makes the first two do nothing.
+set -u
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+
+esp=/boot/efi
+dir=$esp/boot/grub
+list=$dir/versions
+bios_boot=21686148-6449-6e6f-744e-656564454649
+
+say() { echo "esp-grub-update: $*" >&2; }
+
+package_of() {
+    case $1 in
+        i386-pc)    echo grub-pc-bin ;;
+        x86_64-efi) echo grub-efi-amd64-bin ;;
+        *)          return 1 ;;
+    esac
+}
+
+# installed_version <package> -- its version, or nothing when not installed.
+installed_version() {
+    st=$(dpkg-query -W -f='${db:Status-Abbrev}|${Version}' "$1" 2>/dev/null) || return 0
+    case ${st%%|*} in ?i*) echo "${st#*|}" ;; esac
+}
+
+# listed <platform> -- the version the list gives for it, or nothing.
+listed() { awk -v p="$1" '$1 == p { v = $3 } END { print v }' "$list" 2>/dev/null; }
+
+# record <platform> -- list it at the installed package's version.
+record() {
+    pkg=$(package_of "$1") || { say "unknown platform: $1"; return 1; }
+    ver=$(installed_version "$pkg")
+    [ -n "$ver" ] || { say "$pkg is not installed"; return 1; }
+    {
+        if [ -f "$list" ]; then
+            grep -v "^$1 " "$list"
+        else
+            echo "# The GRUB on this ESP, one platform a line: the package it came from and"
+            echo "# its version. Written by install.sh and esp-grub-update, read by the latter."
+        fi
+        echo "$1 $pkg $ver"
+    } >"$list.new" && mv -f "$list.new" "$list"
+}
+
+dry=0
+force=0
+while [ $# -gt 0 ]; do
+    case $1 in
+        --dry-run) dry=1 ;;
+        --force)   force=1 ;;
+        --record)  [ $# -ge 2 ] || { say "--record needs a platform"; exit 2; }
+                   record "$2"
+                   exit ;;
+        *)         say "unknown option: $1"; exit 2 ;;
+    esac
+    shift
+done
+[ "${ESP_GRUB_UPDATE:-}" != off ] || exit 0
+
+if ! mountpoint -q "$esp"; then
+    say "$esp is not mounted, so GRUB on the ESP was not checked (the next apt run checks again)."
+    exit 0
+fi
+# GRUB's module directories on the ESP are the layout this script serves. A
+# stock ESP has none (its GRUB lives in /boot/grub), and who wrote the menu
+# does not matter.
+carried=
+for p in i386-pc x86_64-efi; do
+    if [ -d "$dir/$p" ]; then carried="$carried $p"; fi
+done
+[ -n "$carried" ] || exit 0
+
+if [ "$force" = 1 ]; then
+    platforms=$carried
+else
+    platforms=$(awk '$1 == "i386-pc" || $1 == "x86_64-efi" { print $1 }' "$list" 2>/dev/null)
+    if [ -z "$platforms" ]; then
+        say "$list lists no GRUB, so GRUB upgrades do not reach this ESP. Run \"sudo $0 --force\" once to adopt it."
+        exit 0
+    fi
+fi
+if [ "$dry" = 0 ] && [ "$(id -u)" != 0 ]; then
+    say "must be run as root (or with --dry-run)"
+    exit 1
+fi
+
+fails=0
+for p in $platforms; do
+    pkg=$(package_of "$p")
+    have=$(installed_version "$pkg")
+    was=$(listed "$p")
+    if [ -z "$have" ]; then
+        say "$pkg is not installed: the $p GRUB on the ESP is left as it is."
+        continue
+    fi
+    if [ "$force" = 0 ] && ! dpkg --compare-versions "$have" gt "$was"; then
+        if [ "$dry" = 1 ]; then say "$p is up to date ($pkg $was)."; fi
+        continue
+    fi
+    case $p in
+        i386-pc)
+            part=$(findmnt -nvro SOURCE -t vfat -M "$esp" | tail -n 1)
+            disk=$(lsblk -no PKNAME "$part" 2>/dev/null | head -n 1)
+            if [ -z "$disk" ] || ! lsblk -nro PARTTYPE "/dev/$disk" | grep -qix "$bios_boot"; then
+                say "no BIOS Boot partition on the disk holding $esp (${part:-unknown}): the $p GRUB is left as it is."
+                if [ -n "$was" ]; then fails=1; fi
+                continue
+            fi
+            set -- --target=i386-pc --boot-directory="$esp/boot" "/dev/$disk" ;;
+        x86_64-efi)
+            set -- --target=x86_64-efi --efi-directory="$esp" --boot-directory="$esp/boot" \
+                   --removable --no-uefi-secure-boot ;;
+    esac
+    if [ "$dry" = 1 ]; then
+        say "would reinstall $p ($pkg ${was:-unlisted} -> $have): grub-install $*"
+        continue
+    fi
+    say "reinstalling $p ($pkg ${was:-unlisted} -> $have): grub-install $*"
+    if ! { grub-install "$@" && record "$p"; }; then
+        say "FAILED for $p (see above); the ESP still lists ${was:-nothing} for it."
+        fails=1
+    fi
+done
+exit "$fails"
+EOF
+)
+ESP_GRUB_APT_TEXT=$(cat <<EOF
+// From install.sh. GRUB on this system lives on the ESP, where the GRUB
+// packages' own scripts do not look, so this brings it up to date after every
+// dpkg run apt makes. The script says how.
+DPkg::Post-Invoke { "if [ -x $ESP_GRUB_SCRIPT ]; then $ESP_GRUB_SCRIPT; fi"; };
+EOF
+)
+# Set by run_chroot_block() when it lists i386-pc on the ESP; verify_install()
+# reads it.
+ESP_GRUB_LIST_BIOS=0
+
+# write_esp_grub_hook — ESP_GRUB_SCRIPT and the apt configuration that runs it,
+#   into the target, before run_chroot_block(), whose grub-install calls list
+#   themselves through it. The purge before it runs apt with
+#   ESP_GRUB_UPDATE=off, since a source carrying the hook already brings it
+#   along. Reads MNT.
+write_esp_grub_hook() {
+    info "GRUB upgrades: reinstalled on the ESP after each apt run (${ESP_GRUB_SCRIPT#/}, ${ESP_GRUB_APT_CONF#/})."
+    sudo mkdir -p "$MNT${ESP_GRUB_APT_CONF%/*}"
+    printf '%s\n' "$ESP_GRUB_TEXT" | sudo tee "$MNT$ESP_GRUB_SCRIPT" >/dev/null
+    sudo chmod 755 "$MNT$ESP_GRUB_SCRIPT"
+    printf '%s\n' "$ESP_GRUB_APT_TEXT" | sudo tee "$MNT$ESP_GRUB_APT_CONF" >/dev/null
+    sudo chmod 644 "$MNT$ESP_GRUB_APT_CONF"
+}
 
 # grub_default_value <file> <KEY> — the last KEY="..." (or '...') assignment in
 #   an /etc/default/grub-style file. Read, never sourced: it is the target's
@@ -3713,6 +3906,16 @@ run_chroot_block() {
         public_names+="$(public_field "$row" 1) "
     done
 
+    # BIOS GRUB is listed on the ESP only when it goes to the disk holding the
+    # ESP, which is where ESP_GRUB_SCRIPT will reinstall it.
+    local esp_disk
+    esp_disk=$(get_parent_disk "$TGT_EFI")
+    ESP_GRUB_LIST_BIOS=0
+    if [ "${INSTALL_GRUB_BIOS:-1}" = 1 ] && [ -n "$TGT_GRUB_DISK" ] && [ -n "$esp_disk" ] &&
+       same_dev "$TGT_GRUB_DISK" "$esp_disk"; then
+        ESP_GRUB_LIST_BIOS=1
+    fi
+
     # INSTALL_GRUB_BIOS/_EFI default to 1; install.sh gates BIOS on a BIOS
     # target being given, and the caller resolves TGT_GRUB_DISK.
     # --boot-directory=/boot/efi/boot puts GRUB's boot directory on the ESP for
@@ -3735,6 +3938,9 @@ fi
 if [ "${INSTALL_GRUB_BIOS:-1}" = 1 ]; then
     echo "=> Installing legacy BIOS GRUB to $TGT_GRUB_DISK..."
     grub-install --target=i386-pc --boot-directory=/boot/efi/boot "$TGT_GRUB_DISK"
+    if [ "$ESP_GRUB_LIST_BIOS" = 1 ]; then
+        $ESP_GRUB_SCRIPT --record i386-pc || echo "Warning: BIOS GRUB is not listed in /boot/efi/$ESP_GRUB_LIST."
+    fi
 fi
 
 if [ "${INSTALL_GRUB_EFI:-1}" = 1 ]; then
@@ -3745,10 +3951,24 @@ if [ "${INSTALL_GRUB_EFI:-1}" = 1 ]; then
         # A stub left by an older version of this toolkit, when the menu lived
         # on the rootfs. The prefix is embedded now, so nothing reads it.
         rm -f /boot/efi/EFI/BOOT/grub.cfg
+        $ESP_GRUB_SCRIPT --record x86_64-efi || echo "Warning: UEFI GRUB is not listed in /boot/efi/$ESP_GRUB_LIST."
     else
         echo "grub-install (EFI) failed; leaving /boot/efi/EFI/ubuntu untouched."
     fi
 fi
+
+# The GRUB packages run a stock grub-install into /boot/grub whenever they find
+# a core image there from an earlier stock install, as every installer-made
+# Ubuntu has. Upgrades reach GRUB on the ESP through $ESP_GRUB_SCRIPT instead,
+# so the images go. Only the images, which nothing boots from: the modules
+# beside them may still serve a BIOS GRUB that this run leaves alone. The
+# grub-pc answer naming the disks to install to goes as well, since it is the
+# source's and names the source's disks.
+echo "=> Keeping the GRUB packages' own grub-install out of /boot/grub..."
+rm -f /boot/grub/core.img /boot/grub/i386-pc/core.img /boot/grub/x86_64-efi/core.efi
+printf '%s\n' 'grub-pc grub-pc/install_devices multiselect' \
+              'grub-pc grub-pc/install_devices_disks_changed multiselect' |
+    debconf-set-selections || echo "Warning: could not clear grub-pc/install_devices."
 
 # GRUB reads the menu on the ESP, written by write_esp_menu() after this
 # chroot. This regenerates the rootfs's own /boot/grub/grub.cfg, which nothing
@@ -3950,6 +4170,30 @@ verify_install() {
         vcheck "BIOS GRUB modules on the ESP (boot/grub/i386-pc)" \
             sudo test -d "$espgrub/i386-pc"
     fi
+    # GRUB package upgrades: the script apt runs, the list it reads, and none
+    # of the core images that would set the packages' own grub-install off.
+    esp_listed() {   # <platform> <package>: listed at the target's version of it
+        local v
+        v=$(dpkg-query --admindir="$MNT/var/lib/dpkg" -W -f='${Version}' "$2" 2>/dev/null) &&
+            [ -n "$v" ] && sudo grep -qxF "$1 $2 $v" "$MNT/boot/efi/$ESP_GRUB_LIST"
+    }
+    no_stock_core() {
+        local f
+        for f in /boot/grub/core.img /boot/grub/i386-pc/core.img /boot/grub/x86_64-efi/core.efi; do
+            ! sudo test -e "$MNT$f" || return 1
+        done
+    }
+    vcheck "apt runs $ESP_GRUB_SCRIPT after each dpkg run ($ESP_GRUB_APT_CONF)" \
+        sudo sh -c 'test -x "$1" && grep -qF "$2" "$3"' _ \
+            "$MNT$ESP_GRUB_SCRIPT" "$ESP_GRUB_SCRIPT" "$MNT$ESP_GRUB_APT_CONF"
+    vcheck "the ESP lists its UEFI GRUB at the target's grub-efi-amd64-bin ($ESP_GRUB_LIST)" \
+        esp_listed x86_64-efi grub-efi-amd64-bin
+    if [ "$ESP_GRUB_LIST_BIOS" -eq 1 ]; then
+        vcheck "the ESP lists its BIOS GRUB at the target's grub-pc-bin ($ESP_GRUB_LIST)" \
+            esp_listed i386-pc grub-pc-bin
+    fi
+    vcheck "no core image in /boot/grub (the GRUB packages will not grub-install there)" \
+        no_stock_core
     # The master gates its Apple branch on this font, and nothing here puts it
     # on the ESP -- it arrives only as a side effect of grub-install. Without it
     # a Mac silently falls back to the invisible firmware console.
@@ -6166,7 +6410,8 @@ if [ "$DRY_RUN" -eq 1 ]; then
     elif [ -n "$PURGE_FROM" ] && [ "$PURGE_PROBED" -eq 0 ]; then
         echo "[dry-run] would purge the packages of $PURGE_FROM in the target (which ones was not read here)"
     fi
-    echo "[dry-run] would chroot: grub-install --boot-directory=/boot/efi/boot (bios=$INSTALL_GRUB_BIOS efi=$INSTALL_GRUB_EFI), update-grub + update-initramfs"
+    echo "[dry-run] would write $ESP_GRUB_SCRIPT and $ESP_GRUB_APT_CONF into the target: GRUB package upgrades reinstall GRUB on the ESP"
+    echo "[dry-run] would chroot: grub-install --boot-directory=/boot/efi/boot (bios=$INSTALL_GRUB_BIOS efi=$INSTALL_GRUB_EFI), listed in /boot/efi/$ESP_GRUB_LIST; remove /boot/grub's core images and grub-pc/install_devices; update-grub + update-initramfs"
 else
     # os-prober is inert on GRUB >= 2.06 unless enabled. Where the target
     # enables it, concurrent update-grubs probe each other's in-flight disks.
@@ -6175,6 +6420,7 @@ else
         echo "Warning: os-prober is enabled in the target's GRUB config; avoid concurrent installs (menus may pick up each other's disks)." >&2
     fi
     purge_packages
+    write_esp_grub_hook
     run_chroot_block
     # The copy brought no log file (PUBLIC_STATE_RULES), and the purge and the
     # chroot have just written some: apt's history and terminal log, dpkg.log,

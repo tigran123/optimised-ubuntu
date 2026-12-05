@@ -97,6 +97,17 @@ $ ./install.sh --image Ubuntu26-Portable-16GB.img --keep-efi \
 
 `--brand` is worth passing here: without it every slot on the disk is named after the disk's own model, and the menu ends up listing the same title three times. `--target-root-label` is its counterpart on the disk itself: it labels this slot's root filesystem `laptop` rather than the `root` that every slot otherwise carries, so `lsblk` tells them apart at a glance. It does not make the disk scannable — a rootfs labelled anything but `root` is not what a whole-disk scan looks for, and such a disk is addressed partition by partition either way. The summary printed before the confirmation gate names the entry being registered, the command line it will boot with, and every system already registered on that ESP that the run will keep.
 
+### Keeping GRUB up to date
+
+Ubuntu's GRUB packages know nothing of a boot directory on the ESP. When they are upgraded, their scripts reinstall GRUB the stock way into `/boot/grub`, and only if they find a GRUB core image there from an earlier stock install. A clone made from a stock install would then do one of two things. Either it stops at grub-pc's "previously installed to a disk that is no longer present" dialog, because the disk it remembers belongs to the machine the clone came from. Or it quietly gets a new firmware boot entry, first in the boot order, that boots Ubuntu's own menu instead of the one on the ESP. Leave those scripts out and GRUB never gets updated at all.
+
+So `install.sh` removes those core images from the target and writes a small hook instead: `/etc/apt/esp-grub-update`, which apt runs after every package operation (`/etc/apt/apt.conf.d/90esp-grub`). A list on the ESP, `boot/grub/versions`, records which GRUB package version each platform there was installed from. When the installed package is newer, the hook runs the same `grub-install` as `install.sh` and updates the list. It never installs an older version over a newer one, since several systems may share one ESP. The hook needs nothing from `install.sh` once it is there, so a system that is managed by hand from then on keeps its GRUB current too. A disk installed before the hook existed has no list, and the hook says so after each apt run until it is adopted once. On a system that predates the hook altogether, copy the two files over first:
+
+```
+$ sudo /etc/apt/esp-grub-update --force --dry-run   # what it would do
+$ sudo /etc/apt/esp-grub-update --force
+```
+
 ### Being found by the firmware
 
 `grub-install` is told `--removable`, so the UEFI payload lands on the **fallback path** `EFI/BOOT/BOOTX64.EFI`. That is the path firmware tries by itself, with nothing stored on the machine, and it is what lets one disk boot arbitrary machines — a UEFI boot entry is the opposite of that: a variable in *one* machine's firmware naming *one* disk.
