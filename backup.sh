@@ -144,9 +144,14 @@ interrupted() {
 trap interrupted INT TERM HUP
 
 # sync_data <partition> <mount point> -- mirror the data partition onto one target.
+#   Chrome's caches stay behind, as install.sh leaves them out of a root
+#   filesystem: H (hide) and not --exclude, which would also protect the copy
+#   already on the target from --delete.
 sync_data() {
     sudo mount "$1" "$2"
-    sudo rsync --delete --exclude=/lost+found --exclude=/swap -ahvHAX "$RAW/" "$2/"
+    sudo rsync --delete --exclude=/lost+found --exclude=/swap \
+               --filter='H /home/*/.cache/google-chrome/' --filter='H /home/*/.cache/google-chrome-headless/' \
+               -ahvHAX "$RAW/" "$2/"
     sudo umount "$2"
 }
 

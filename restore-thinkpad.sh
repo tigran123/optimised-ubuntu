@@ -48,8 +48,10 @@ DISK1=$(part "$SSD_2TB" 2)
              --preserve /var/lib/bluetooth \
              --update --yes
 
-# Sync data
+# Sync data, without Chrome's caches (see backup.sh).
 sudo mount -r -o noatime "$SRC_DATA" /data
 sudo mount "$DISK3" /mnt
-sudo rsync --exclude=/swap --exclude=/lost+found --delete -ahvHAX /data/ /mnt/
+sudo rsync --exclude=/swap --exclude=/lost+found --delete \
+           --filter='H /home/*/.cache/google-chrome/' --filter='H /home/*/.cache/google-chrome-headless/' \
+           -ahvHAX /data/ /mnt/
 sudo umount /mnt /data

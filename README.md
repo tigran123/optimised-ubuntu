@@ -207,7 +207,7 @@ Write those paths as the **source's root filesystem** sees them, not as the runn
               but a mount the target keeps still carries that data on the clone (Phase 4 says which survived)
 ```
 
-Adding the translated path silences the warning for that rule; keep the home-relative one beside it and the file still works against a source with an ordinary home directory. (`exclude-personal.txt` carries both.)
+Adding the translated path silences the warning for that rule; keep the home-relative one beside it and the file still works against a source with an ordinary home directory.
 
 The second line is worth reading rather than skipping. "Off the root filesystem" means the transfer never carries that data — but it does *not* mean the clone will not have it. On a slot-per-machine disk the personal home lives on the shared `/data`, which is on the disk being installed, so `fstab` keeps both it and the `/home/tigran` bind that hangs off it (the Phase 4 report says which mounts survived): the rules cost nothing, and the booted clone reads the same home directory through the same bind. What makes a clone impersonal there is stripping the paths on the **root** filesystem — the ones the first warning is about.
 
