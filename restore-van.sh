@@ -11,8 +11,9 @@ set -euo pipefail
 #
 # van itself has been managed by hand since 2026-12-05: its system has drifted
 # too far from the workstation's to be synced, so this is no longer run on it.
-# The pair is kept as the worked example for a machine of that kind (dragon,
-# next), and names the disks van has now.
+# The pair is kept as the worked example for a machine of that kind, and
+# names the disks van has now; init-dragon.sh and restore-dragon.sh are
+# dragon's.
 #
 #     restore-van.sh [install.sh options]
 #
