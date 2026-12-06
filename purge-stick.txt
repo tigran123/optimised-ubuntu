@@ -1,0 +1,23 @@
+# Packages the 64 GB stick does without: install.sh --purge-from purge-stick.txt
+# (init-stick.sh). The same syntax as purge-public.txt, and the install.sh
+# summary lists the whole removal, dependencies included, before anything is
+# written.
+#
+# The stick is for a hacker and scientist, so the compilers, Fortran, Boost,
+# pandoc, qemu-user, calibre and Stellarium stay. What goes is the office suite,
+# the virtualisation, the meeting software and the CUDA toolkit.
+
+# The CUDA toolkit (4.5 GiB): nvcc, headers and static libraries. The NVIDIA
+# driver stays.
+nvidia-cuda-*
+
+# Office and meetings.
+libreoffice*
+zoom
+deskreen*
+
+# VirtualBox: its VMs are 56 GiB of the home directory and stay behind anyway.
+virtualbox*
+
+# Every kernel but the newest.
+@old-kernels

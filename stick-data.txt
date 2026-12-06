@@ -1,0 +1,198 @@
+# What the 64 GB stick takes from the DATA partition (init-stick.sh).
+#
+# The stick has no data partition: what it takes lands in its root filesystem,
+# where the desktop has bind mounts. Paths are as on the data partition, and
+# only three of its directories are copied, each in a pass of its own:
+#
+#     /home   ->  /home
+#     /local  ->  /usr/local
+#     /opt    ->  /opt
+#
+# The rest of the partition (/models, the swap file) stays behind. Rules are
+# rsync filter rules: "+ PATH" copies, "- PATH" or a bare PATH leaves it out,
+# and the first rule that matches decides. A rule starting with "/" is anchored,
+# so "/home/tigran/*" matches what is directly in the home directory and
+# nothing deeper.
+
+# --- /usr/local ------------------------------------------------------------------
+# Mathematica 14.0 stays. It brings its own 14.0 kernel, and its Help browser
+# falls back to the online documentation. The Wolfram Engine 15.0 (8.2 GiB) and
+# the 9 GiB of local documentation do not. init-stick.sh points wolfram and
+# WolframKernel at the 14.0 kernel instead.
+/local/Wolfram/WolframEngine/
+/local/share/Wolfram/
+/local/bin/wolfram
+/local/bin/WolframKernel
+# TeX Live 2026, all of it but its documentation and sources (5.4 GiB):
+# texdoc.org has them. init-stick.sh tells tlmgr, so updates bring none back.
+/local/texlive/2026/texmf-dist/doc/
+/local/texlive/2026/texmf-dist/source/
+# Ollama and its models (15 GiB), and claude-science, whose runtime is a
+# 13 GiB conda tree in the home directory.
+/local/bin/ollama
+/local/lib/ollama/
+/local/share/ollama/
+/local/bin/claude-science
+
+# --- /opt --------------------------------------------------------------------------
+# What purge-stick.txt removes. Chrome, wolframscript, the NordVPN GUI,
+# AmneziaVPN and pbchess stay.
+/opt/zoom/
+/opt/Deskreen CE/
+
+# --- /home ---------------------------------------------------------------------------
+# A list of what goes, rather than of what does not: the home directory holds
+# 190 GiB, and whatever appears in it later stays off the stick until it is
+# named here.
++ /home/tigran/
+
+# Secrets kept inside projects, wherever they are: TLS private keys and the
+# Streamlit, Google and Open WebUI secrets of python/projects/sigma, say.
+- /home/tigran/**/private.key
+- /home/tigran/**/secrets.toml
+- /home/tigran/**/secrets.txt
+- /home/tigran/**/client_secret_*.json
+- /home/tigran/**/.webui_secret_key
+- /home/tigran/**/.env
+
+# Settings.
++ /home/tigran/.bashrc
++ /home/tigran/.bash_aliases
++ /home/tigran/.bash_completion
++ /home/tigran/.profile
++ /home/tigran/.inputrc
++ /home/tigran/.dircolors
++ /home/tigran/.XCompose
++ /home/tigran/.vimrc
++ /home/tigran/.vim/
++ /home/tigran/.gitconfig
++ /home/tigran/.tigrc
++ /home/tigran/.tmux.conf
++ /home/tigran/.gnuplot-wxt
++ /home/tigran/.xdvirc
++ /home/tigran/.xmaximarc
++ /home/tigran/.maxima/
++ /home/tigran/.nvidia-settings-rc
++ /home/tigran/.vitetris
++ /home/tigran/.starplotrc
++ /home/tigran/.texlive2026/
++ /home/tigran/.stellarium/
++ /home/tigran/.Wolfram/
+# Mathematica's settings and its licence (Licensing/mathpass). The licence names
+# this machine's MathID, so on any other machine Mathematica asks to be
+# activated again.
++ /home/tigran/.Mathematica/
++ /home/tigran/.nvm/
+
+# Claude Code: its settings, skills, plugins, plans and memory notes. Not the
+# login (.credentials.json, and ~/.claude.json, which nothing here names), and
+# not the transcripts or the prompt history, which hold whatever was pasted.
+# "claude" on the stick asks you to log in.
++ /home/tigran/.claude/
++ /home/tigran/.claude/CLAUDE.md
++ /home/tigran/.claude/settings.json
++ /home/tigran/.claude/statusline-command.sh
++ /home/tigran/.claude/skills/
++ /home/tigran/.claude/plugins/
++ /home/tigran/.claude/plans/
++ /home/tigran/.claude/projects/
++ /home/tigran/.claude/projects/*/
++ /home/tigran/.claude/projects/*/memory/
+- /home/tigran/.claude/projects/*/*
+- /home/tigran/.claude/*
+
+# ~/.config, ~/.local and ~/.ssh, but none of the logins in them: the stick is
+# unencrypted, and sticks get lost, so what is on it should be nothing that
+# cannot be revoked. Not ~/.cache, ~/.nv or ~/.cupy at all: caches, which their
+# programs fill again.
+#
+# Chrome's profile (6 GB, with saved passwords and live sessions): sign in to
+# Chrome sync on the stick instead.
+- /home/tigran/.config/google-chrome/
+- /home/tigran/.config/google-chrome-headless/
+- /home/tigran/.local/share/pki/
+- /home/tigran/.local/share/applications/chrome-*.desktop
+# The SSH key. Make a new one on the stick and authorize that one, so that a
+# lost stick costs one line in each authorized_keys. config, known_hosts and
+# authorized_keys are not secrets and stay.
+- /home/tigran/.ssh/id_*
+- /home/tigran/.ssh/known_hosts.old
+- /home/tigran/.ssh/sockets/*
+# Telegram's session (log in again with its QR code), the GNOME keyring and
+# online accounts, and the GitHub, Antigravity, rclone, AmneziaVPN and Sunshine
+# logins.
+- /home/tigran/.local/share/TelegramDesktop/
+- /home/tigran/.local/share/keyrings/*
+- /home/tigran/.config/goa-1.0/
+- /home/tigran/.config/gh/
+- /home/tigran/.config/com.github.githubapp/
+- /home/tigran/.local/share/com.github.githubapp/
+- /home/tigran/.config/antigravity/
+- /home/tigran/.config/rclone/
+- /home/tigran/.config/AmneziaVPN.ORG/
+- /home/tigran/.config/sunshine/
+# Obsidian's account session: it starts afresh, and the vaults in bible are
+# opened again from its start screen (each keeps its own .obsidian settings).
+# The RDP server's TLS key, which is this desktop's.
+- /home/tigran/.config/obsidian/
+- /home/tigran/.local/share/gnome-remote-desktop/
+# Histories, where typed passwords and tokens end up.
+- /home/tigran/.local/share/recently-used.xbel
+- /home/tigran/.local/share/Trash/*
+# Strata (1.9 GiB, installed 2026-12-03), which stays behind.
+- /home/tigran/.local/bin/Strata
+- /home/tigran/.local/bin/strata
+- /home/tigran/.local/share/strata/
+- /home/tigran/.local/share/ai.strata.desktop/
+- /home/tigran/.local/state/strata/
+- /home/tigran/.config/strata/
+# The configuration of what purge-stick.txt removes.
+- /home/tigran/.config/VirtualBox/
+- /home/tigran/.config/libreoffice/
+- /home/tigran/.config/deskreen-ce/
+- /home/tigran/.config/zoom/
+- /home/tigran/.config/zoom.conf
+- /home/tigran/.config/zoomus.conf
+- /home/tigran/.local/share/applications/com.github.githubapp.desktop
++ /home/tigran/.config/
++ /home/tigran/.local/
++ /home/tigran/.ssh/
+
+# Work. The typeset books are in bible, which goes whole but for ubsite/var
+# (7.3 GiB): the website's runtime data -- its embedding model, generated
+# audio, caches and the GeoIP database. The site runs on van and the VPS, not
+# from here. The public images in u26 (7 GiB of .xz) stay behind too.
+- /home/tigran/bible/ubsite/var/
++ /home/tigran/bible/
+- /home/tigran/u26/**.xz
+- /home/tigran/u26/**.img
+- /home/tigran/u26/**.vdi
++ /home/tigran/u26/
++ /home/tigran/python/
++ /home/tigran/C/
++ /home/tigran/libnodes/
++ /home/tigran/Mathematica/
++ /home/tigran/books/
++ /home/tigran/misc/
++ /home/tigran/local/
++ /home/tigran/claude-science/
++ /home/tigran/Documents/
++ /home/tigran/design.txt
+
+# The folders user-dirs.dirs names, empty: Nautilus and the file dialogs
+# expect them.
++ /home/tigran/Desktop/
++ /home/tigran/Downloads/
++ /home/tigran/Pictures/
+- /home/tigran/Downloads/*
+- /home/tigran/Pictures/*
+
+# Everything else in the home directory stays behind: Software (65 GiB), the
+# VirtualBox VMs (56 GiB), ~/.claude-science (13 GiB), ~/cache,
+# Music and Pictures, Personal, the logins (.claude.json, .copilot, .gemini,
+# .antigravitycli, .pki, rsync_pass, gdrive) and the shell histories. Also
+# nanobots, whose bots carry API keys and Telegram tokens and keep other
+# people's chats, and Misc, which holds an RDP note, the GeoIP licence key and
+# an old bash history.
+- /home/tigran/*
+- /home/*

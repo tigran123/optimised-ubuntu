@@ -1,0 +1,47 @@
+# What the 64 GB stick leaves out of the ROOT filesystem:
+# install.sh --exclude-from exclude-stick.txt (init-stick.sh).
+#
+# Paths are as rsync sees the root filesystem: raw, with none of its binds. The
+# home directory is not on it: what the stick takes from the DATA partition
+# (/home, /usr/local, /opt), ~/.config, ~/.local and ~/.ssh included, is chosen
+# in stick-data.txt instead.
+#
+# The stick keeps the account but none of its logins. It is unencrypted, and
+# sticks get lost: what is on it should be nothing that cannot be revoked.
+
+# --- Mount points --------------------------------------------------------------
+# /home, /opt and /usr/local are binds from the data partition, which the stick
+# does not have. init-stick.sh fills these directories from stick-data.txt, so
+# anything the root filesystem holds underneath the mount points is stale.
+# install.sh's summary will report these three rules as matching data that is
+# off the root filesystem. That is expected.
+/home/*
+/opt/*
+/usr/local/*
+
+# --- Caches --------------------------------------------------------------------
+/var/cache/apt/*
+/var/cache/wignerf/
+/var/log/journal/*
+
+# --- Logins --------------------------------------------------------------------
+# root's SSH key, for the reason the account's stays behind (stick-data.txt).
+/root/.ssh/id_*
+# The host keys are those of the whole clone family (super, thinkpad). The
+# stick gets its own: init-stick.sh makes them.
+/etc/ssh/ssh_host_*
+# Bluetooth pairings: the link keys of the desktop's keyboard and headphones.
+/var/lib/bluetooth/*
+# NordVPN: the files its package ships, and none of its state (the login and
+# the settings). "nordvpn login" on the stick. The first matching rule wins,
+# so the + lines come first.
++ /var/lib/nordvpn/data/
++ /var/lib/nordvpn/data/countries.dat
++ /var/lib/nordvpn/data/servers.dat
++ /var/lib/nordvpn/data/cybersec.dat
++ /var/lib/nordvpn/data/ovpn_template.xslt
++ /var/lib/nordvpn/data/ovpn_xor_template.xslt
+- /var/lib/nordvpn/data/*
+- /var/lib/nordvpn/*
+# Histories, where typed passwords and tokens end up.
+/root/.bash_history
