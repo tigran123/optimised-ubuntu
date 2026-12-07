@@ -21,13 +21,30 @@ set -euo pipefail
 # what else is plugged in: a card reader attached before the T7 takes sdf and
 # pushes the T7 to sdg. A T7 that is not attached is skipped -- the internal
 # SSD is still backed up -- and the run ends in failure, so that is not missed.
+#
+#     backup.sh              both clones (the T7 only when it is attached)
+#     backup.sh --t7-only    the T7 alone; the internal SSD is left as it is
 
 NVME="nvme-SAMSUNG_MZVLW1T0HMLH-00000_S2U3NX0HA03797"   # the source, and /data (p4)
 SSD="ata-Crucial_CT525MX300SSD1_174819E37B50"           # internal clone, /data/disk3 (p4)
 T7="usb-Samsung_PSSD_T7_S6U9NS0R909911H-0:0"            # portable clone, /data/disk3 (p6)
-DISK1="ata-Samsung_SSD_850_EVO_500GB_S2RBNX0H723499Z"   # /data/disk1 (p1)
 DISK2="ata-TOSHIBA_THNSNJ512GCSU_253S100GT8PW"          # /data/disk2 (p1)
 DISK4="ata-Fanxiang_S101_2TB_MX_00000000000040302"      # /data/disk4 (p1)
+
+usage() {
+    echo "Usage: ${0##*/} [--t7-only]"
+    echo "  ${0##*/}             update the internal SSD and, when it is attached, the T7"
+    echo "  ${0##*/} --t7-only   update the T7 alone"
+}
+
+T7_ONLY=0
+for arg in "$@"; do
+    case $arg in
+        --t7-only) T7_ONLY=1 ;;
+        -h|--help) usage; exit 0 ;;
+        *)         usage >&2; exit 1 ;;
+    esac
+done
 
 # disk <disk id> -- the device node of that whole disk, or die.
 disk() {
@@ -58,15 +75,19 @@ part() {
 SRC_DISK=$(disk "$NVME")
 SRC_DATA=$(part "$NVME" 4)
 
-SSD_DISK=$(disk "$SSD")
-SSD_BIOS=$(part "$SSD" 1)
-SSD_ESP=$(part "$SSD" 2)
-SSD_ROOT=$(part "$SSD" 3)
-SSD_DATA=$(part "$SSD" 4)
+# The internal SSD's disks are only looked for when that clone is made, so
+# --t7-only works without them.
+SSD_DISK=""
+if [ "$T7_ONLY" -eq 0 ]; then
+    SSD_DISK=$(disk "$SSD")
+    SSD_BIOS=$(part "$SSD" 1)
+    SSD_ESP=$(part "$SSD" 2)
+    SSD_ROOT=$(part "$SSD" 3)
+    SSD_DATA=$(part "$SSD" 4)
 
-DATA1=$(part "$DISK1" 1)
-DATA2=$(part "$DISK2" 1)
-DATA4=$(part "$DISK4" 1)
+    DATA2=$(part "$DISK2" 1)
+    DATA4=$(part "$DISK4" 1)
+fi
 
 # Absent is a skip; present but without its partitions is still an error.
 if [ -b "/dev/disk/by-id/$T7" ]; then
@@ -79,9 +100,13 @@ if [ -b "/dev/disk/by-id/$T7" ]; then
 else
     T7_ATTACHED=0
     T7_DISK=""
+    if [ "$T7_ONLY" -eq 1 ]; then
+        echo "T7 not attached: nothing to back up (--t7-only)." >&2
+        exit 1
+    fi
 fi
 
-echo "Source: $SRC_DISK    Internal SSD: $SSD_DISK    T7: ${T7_DISK:-not attached}"
+echo "Source: $SRC_DISK    Internal SSD: ${SSD_DISK:-skipped (--t7-only)}    T7: ${T7_DISK:-not attached}"
 if [ "$T7_ATTACHED" -eq 0 ]; then
     echo "T7 not attached: backing up to the internal SSD only." >&2
 fi
@@ -99,7 +124,10 @@ LOGS=$(mktemp -d /tmp/backup-logs.XXXXXX)
 # has inside /data/disk3. Not on /data: a mount there hides /data/disk1..4,
 # which is where install.sh looks to check what each --remap points at.
 RAW=$(mktemp -d /tmp/backup-data.XXXXXX)
-DST_SSD=$(mktemp -d /tmp/backup-ssd-data.XXXXXX)
+DST_SSD=""
+if [ "$T7_ONLY" -eq 0 ]; then
+    DST_SSD=$(mktemp -d /tmp/backup-ssd-data.XXXXXX)
+fi
 DST_T7=""
 if [ "$T7_ATTACHED" -eq 1 ]; then
     DST_T7=$(mktemp -d /tmp/backup-t7-data.XXXXXX)
@@ -160,17 +188,21 @@ sudo mount -r -o noatime "$SRC_DATA" "$RAW"
 declare -A RUNNING=()
 FOLLOW=()
 
-# Internal SSD.
-(
-    trap 'exit 143' TERM
-    ./install.sh --source "$SRC_DISK" \
-                 --target-bios-boot "$SSD_BIOS" --target-efi "$SSD_ESP" --target-root "$SSD_ROOT" \
-                 --remap /data/disk1="$DATA1" --remap /data/disk2="$DATA2" --remap /data/disk3="$SSD_DATA" --remap /data/disk4="$DATA4" \
-                 --update --yes
-    sync_data "$SSD_DATA" "$DST_SSD"
-) >"$LOGS/ssd.log" 2>&1 </dev/null &
-RUNNING[$!]=ssd
-FOLLOW+=("$LOGS/ssd.log")
+# Internal SSD. It boots this machine, so it mounts this machine's other data
+# disks. All but /data/disk1, which is empty since /Books moved to disk2
+# (2026-12-07).
+if [ "$T7_ONLY" -eq 0 ]; then
+    (
+        trap 'exit 143' TERM
+        ./install.sh --source "$SRC_DISK" \
+                     --target-bios-boot "$SSD_BIOS" --target-efi "$SSD_ESP" --target-root "$SSD_ROOT" \
+                     --remap /data/disk1=none --remap /data/disk2="$DATA2" --remap /data/disk3="$SSD_DATA" --remap /data/disk4="$DATA4" \
+                     --update --yes
+        sync_data "$SSD_DATA" "$DST_SSD"
+    ) >"$LOGS/ssd.log" 2>&1 </dev/null &
+    RUNNING[$!]=ssd
+    FOLLOW+=("$LOGS/ssd.log")
+fi
 
 # T7.
 if [ "$T7_ATTACHED" -eq 1 ]; then
@@ -206,5 +238,8 @@ done
 if [ "$T7_ATTACHED" -eq 0 ]; then
     echo "t7: SKIPPED -- not attached." >&2
     rc=1
+fi
+if [ "$T7_ONLY" -eq 1 ]; then
+    echo "ssd: left as it is (--t7-only)."
 fi
 exit "$rc"
