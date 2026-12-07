@@ -1238,8 +1238,8 @@ report_public() {
     local row name uid home mp real n
     local -a units=()
     if [ "$PUBLIC_PROBED" -eq 0 ]; then
-        summary_row "Public:" "NOT CHECKED: what the copy would carry could not be read here (an image in a dry run has no"
-        summary_row "" "  loop device); a real run reads it before the gate, and refuses if it cannot"
+        summary_row "Public:" "NOT CHECKED: what the copy would carry could not be read here. Expected only in a dry run"
+        summary_row "" "  against an image, which has no loop device; otherwise look for an error above. A real run refuses"
         return 0
     fi
     if [ ${#PUBLIC_USERS[@]} -eq 0 ]; then
@@ -2772,9 +2772,14 @@ purge_match() {
         [ -n "$name" ] || continue
         names+=("$name")
         base=${name%%:*}
-        PURGE_SIZE[$name]=${size:-0}
+        # Whole KiB, as dpkg defines the field. A package that writes it any
+        # other way (wolframscript says "7448.1904296875") must not reach the
+        # arithmetic below: bash would abandon the whole probe over it,
+        # silently and past set -e. The total is only ever shown.
+        if [[ $size =~ ^[0-9]+ ]]; then size=${BASH_REMATCH[0]}; else size=0; fi
+        PURGE_SIZE[$name]=$size
         # apt names a native package without its architecture.
-        if [ "$name" = "$base:$native" ]; then PURGE_SIZE[$base]=${size:-0}; fi
+        if [ "$name" = "$base:$native" ]; then PURGE_SIZE[$base]=$size; fi
         if [[ $base =~ ^linux-image-(unsigned-)?([0-9]+\.[0-9]+\.[0-9]+-[0-9]+)- ]]; then
             vers+=("${BASH_REMATCH[2]}")
         fi
@@ -3867,7 +3872,8 @@ create_efi_entry() {
             esac
         done
     fi
-    # shellcheck disable=SC2086 -- a space-separated list of Boot numbers
+    # A space-separated list of Boot numbers, split on purpose.
+    # shellcheck disable=SC2086
     [ -z "${victims// /}" ] || efi_entry_delete $victims
     [ "$DRY_RUN" -eq 0 ] || return 0
     # Read it back: an exit status is not proof the variable landed. After the
