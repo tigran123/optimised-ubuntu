@@ -1,4 +1,4 @@
-# Ubuntu 26.04 Public Image — v1.2
+# Ubuntu 26.04 Public Image — v1.4
 
 A ready-to-boot Ubuntu 26.04 LTS desktop, tuned for speed rather than for
 caution. It holds no user accounts and no personal data: you create your own
@@ -18,15 +18,16 @@ Ubuntu release, and is not endorsed by Canonical (Ubuntu is their trademark).
   whether those trade-offs suit your machine and how you use it is your
   responsibility.
 - **Third-party software comes under its own licence.** That includes Google
-  Chrome, the NVIDIA driver, VirtualBox and the NordVPN client, and by using
-  them you accept those licences.
+  Chrome, the NVIDIA driver and the NordVPN client, and by using them you
+  accept those licences.
 
 ## What you need
 
 - A 64-bit PC (x86-64). Both UEFI and legacy BIOS work.
-- **A disk of at least 24 GiB** (25,769,803,776 bytes): an internal disk, a USB
-  stick or a microSD card behind a USB adapter. The image fills the whole disk
-  at first boot, so a bigger disk is simply more space.
+- **A disk of at least 14 GiB** (15,032,385,536 bytes), which any disk sold as
+  16 GB has: an internal disk, a USB stick or a microSD card behind a USB
+  adapter. The image fills the whole disk at first boot, so a bigger disk is
+  simply more space.
 - **Secure Boot turned off** in the firmware setup, if your machine has it.
   The image's boot loader is not signed.
 
@@ -34,16 +35,16 @@ Ubuntu release, and is not endorsed by Canonical (Ubuntu is their trademark).
 
 | File | |
 |---|---|
-| `Ubuntu-26-Public-v1.2.img.xz` | the image to write to a disk, 7.6 GB compressed (24 GiB written) |
-| `Ubuntu-26-Public-v1.2.vdi.xz` | the same system as a VirtualBox disk, 7.6 GB compressed, to try it in a virtual machine first ([below](#trying-it-in-virtualbox)) |
+| `Ubuntu-26-Public-v1.4.img.xz` | the image to write to a disk, 3.8 GB compressed (14 GiB written) |
+| `Ubuntu-26-Public-v1.4.vdi.xz` | the same system as a VirtualBox disk, 3.8 GB compressed, to try it in a virtual machine first ([below](#trying-it-in-virtualbox)) |
 | `*.sha256` | a checksum for each |
 
 You need only one of the two. Check the download before using it, by
 comparing the hash these commands print with the one in its `.sha256` file:
-- **Linux:** `sha256sum -c --ignore-missing Ubuntu-26-Public-v1.2.*.sha256`
+- **Linux:** `sha256sum -c --ignore-missing Ubuntu-26-Public-v1.4.*.sha256`
   checks every file you downloaded and does the comparing for you;
-- **macOS:** `shasum -a 256 Ubuntu-26-Public-v1.2.*.xz`;
-- **Windows:** `certutil -hashfile Ubuntu-26-Public-v1.2.img.xz SHA256` (or the
+- **macOS:** `shasum -a 256 Ubuntu-26-Public-v1.4.*.xz`;
+- **Windows:** `certutil -hashfile Ubuntu-26-Public-v1.4.img.xz SHA256` (or the
   `.vdi.xz`).
 
 ## Writing the image
@@ -56,7 +57,7 @@ target is the **whole disk**, not a partition on it.
   Image…* → choose the `.img.xz` → *Start Restoring*.
 - **Linux, command line:** find the disk with `lsblk` first.
   ```bash
-  xzcat Ubuntu-26-Public-v1.2.img.xz | sudo dd of=/dev/sdX bs=4M conv=fsync status=progress
+  xzcat Ubuntu-26-Public-v1.4.img.xz | sudo dd of=/dev/sdX bs=4M conv=fsync status=progress
   ```
 - **Windows and macOS:** use [balenaEtcher](https://etcher.balena.io/): *Flash from
   file* → choose the `.img.xz` → *Select target* → *Flash!*
@@ -69,22 +70,22 @@ target is the **whole disk**, not a partition on it.
   faster than `/dev/diskN`.
   ```bash
   diskutil unmountDisk /dev/diskN
-  xzcat Ubuntu-26-Public-v1.2.img.xz | sudo dd of=/dev/rdiskN bs=4m
+  xzcat Ubuntu-26-Public-v1.4.img.xz | sudo dd of=/dev/rdiskN bs=4m
   ```
 
 ## Trying it in VirtualBox
 
 The `.vdi.xz` is the same system, unbooted, as a VirtualBox disk.
 1. **Decompress it first:** VirtualBox cannot read `.xz`.
-   - Linux and macOS: `xz -dk Ubuntu-26-Public-v1.2.vdi.xz`
+   - Linux and macOS: `xz -dk Ubuntu-26-Public-v1.4.vdi.xz`
    - Windows: 7-Zip → *Extract Here*
 
-   The `.vdi` takes about 22 GB on disk and is a 24 GiB virtual disk.
+   The `.vdi` takes about 12 GB on disk and is a 14 GiB virtual disk.
 2. **Optionally, make the disk bigger before the first boot.** The system
    grows to fill it on its own, just as on a real disk. To make it 64 GiB
    (the size is in MB):
    ```bash
-   VBoxManage modifymedium disk Ubuntu-26-Public-v1.2.vdi --resize 65536
+   VBoxManage modifymedium disk Ubuntu-26-Public-v1.4.vdi --resize 65536
    ```
    In the GUI, do the same under *File → Tools → Media*: select the disk,
    set its size and click *Apply*.
@@ -145,8 +146,7 @@ the newest kernel installed.
 | `mitigations=off`: CPU vulnerability mitigations (Spectre, Meltdown and the rest) are off | Faster, but a program you run could read memory it should not see. Only for a machine that runs software you trust. | Remove `mitigations=off` from the kernel command line. |
 | `apparmor=0`: AppArmor is off; unprivileged user namespaces are unrestricted, `ptrace` is not limited to child processes, and `dmesg` is readable by all | Fewer layers between a compromised program and the rest of your system. | Remove `apparmor=0`; delete `/etc/sysctl.d/20-apparmor.conf`, `55-kernel-softening.conf` and `60-ptrace.conf`. |
 | **An SSH server is running, and the firewall is off** | Anyone on your network can try to log in to your account with its password. | `sudo systemctl disable --now ssh.socket ssh.service`, or `sudo ufw enable` |
-
-Security updates install themselves (unattended-upgrades), as on stock Ubuntu.
+| **Nothing updates by itself, security updates included**: unattended-upgrades is masked and apt's daily timers are off | Fixes reach the system only when you install them: run `sudo apt update && sudo apt full-upgrade` regularly. | `sudo systemctl unmask unattended-upgrades.service`, then `sudo systemctl enable --now unattended-upgrades.service apt-daily.timer apt-daily-upgrade.timer` |
 
 ### Laptops and power
 
@@ -196,6 +196,8 @@ Security updates install themselves (unattended-upgrades), as on stock Ubuntu.
   `~/.inputrc`.
 - **Every monitor runs at 100% scaling,** so text looks small on a 4K screen.
   Change it in Settings → Displays → Scale.
+- **Nothing dims, blanks or suspends by itself,** on battery included, and the
+  top bar shows the battery percentage. Change it in Settings → Power.
 - **The terminal is Terminator in the Terminus font** (Ctrl+F9 opens it).
   There are also shell aliases in `~/.bash_aliases`, and night light turns on
   at 18:00.
@@ -220,12 +222,14 @@ Security updates install themselves (unattended-upgrades), as on stock Ubuntu.
   gsettings set org.gnome.desktop.wm.keybindings switch-input-source-backward "['<Shift><Super>space', '<Shift>XF86Keyboard']"
   ```
 - **Preinstalled:**
-  - Google Chrome is the browser;
-  - LibreOffice;
-  - Stellarium, the planetarium;
-  - VirtualBox;
+  - Google Chrome is the browser (Ctrl+F10). It starts with no profile: sign
+    in to it, or not, as you like;
+  - the NordVPN client and its app, switched off (see [Turned off](#turned-off));
   - the NVIDIA driver (580), for the cards it supports (see
     [NVIDIA graphics cards](#nvidia-graphics-cards)).
+
+  Anything else comes from `apt`: LibreOffice, for example, is
+  `sudo apt install libreoffice`.
 
 ### NVIDIA graphics cards
 
@@ -242,7 +246,7 @@ log of every boot, and `systemctl --failed` lists `nvidia-persistenced.service`.
 Both are the fallback at work.
 
 On such a machine you can remove NVIDIA's driver altogether, which also frees
-about 4.6 GiB:
+about 1.6 GiB:
 
 ```bash
 sudo apt purge --autoremove '^nvidia-.*' '^libnvidia-.*' '^linux-modules-nvidia-.*' \
@@ -259,7 +263,33 @@ it to get the driver package's own behaviour back.
   wrong one.
 - **The menu titles say "Portable Image".** That is cosmetic.
 
-## Changes since v1.1
+## Changes in v1.4, since v1.3
+
+- **Google Chrome is back.** v1.3 listed it as installed, but its program
+  files were missing, so the image had no working web browser: its icon and
+  Ctrl+F10 opened nothing. The NordVPN app was missing its files in the same
+  way and is complete again.
+- **Updates to the boot loader reach the boot menu.** When apt upgrades GRUB,
+  the copy on the EFI partition, which is the one that boots, is now
+  reinstalled as well.
+
+## Changes in v1.3, since v1.2
+
+- **It fits a 16 GB disk.** The image is 14 GiB instead of 24 GiB, and its
+  download is less than half the size. To get there, it no longer carries
+  LibreOffice, Stellarium, VirtualBox, Zoom, calibre, pandoc, NVIDIA's CUDA
+  toolkit, Fortran or the Boost development files. All but Zoom are a
+  `sudo apt install` away.
+- **The account made at first boot gets the keyboard shortcuts** listed under
+  [Defaults for new accounts](#defaults-for-new-accounts), Alt+Shift for the
+  layouts and right Alt as Compose included.
+- **Nothing dims, blanks or suspends by itself** (see
+  [Defaults for new accounts](#defaults-for-new-accounts)).
+- **The setup wizard no longer looks hung on slow disks.** On an SD card, its
+  last step used to wait minutes behind a rebuild that its own keyboard page
+  had started; that rebuild no longer runs while the wizard is open.
+
+## Changes in v1.2, since v1.1
 
 - **Older NVIDIA cards get a graphics driver.** On a card the 580 driver does
   not support, v1.1 loaded no graphics driver at all: the driver's package
@@ -268,7 +298,7 @@ it to get the driver package's own behaviour back.
   tried on stayed at a low-resolution text console. v1.2 falls back to nouveau
   (see [NVIDIA graphics cards](#nvidia-graphics-cards)).
 
-  If v1.1 is already on such a machine, there is no need to download v1.2:
+  If v1.1 is already on such a machine, there is no need to download a newer image:
   1. In the boot menu, select **GUI Portable Image** and press `e`.
   2. Move down with the arrow keys to the line that starts with `linux`, press
      End, and type a space followed by
