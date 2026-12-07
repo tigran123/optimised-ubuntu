@@ -378,6 +378,9 @@ probe_source_swapfiles() {
         swap_excludes_from_preview
         info "Listing what the copy would carry, owners and all (--public)..."
         public_scan_owners
+        # ...and what it cannot carry, the root filesystem not holding it: the
+        # files of installed packages that a mount brings in from elsewhere.
+        probe_public_carry
     fi
     sudo umount "$SRC" || true
 }
@@ -613,6 +616,21 @@ fstab_mount_table() {
 #   reading through a command substitution cannot be told through a global.
 #   Reads the caller-set FSTAB_TABLE.
 fstab_realpath() {
+    local r
+    r=$(fstab_follow "$1") || return 1
+    if [ "${r%%$'\t'*}" = / ]; then printf '%s\n' "${r#*$'\t'}"; return 0; fi
+    printf '%s\n' "${r%%$'\t'*}"
+    return 1
+}
+
+# fstab_follow <path> — the walk behind fstab_realpath(), with both of its
+#   answers: prints "<filesystem>\t<path>", the mount point of the filesystem
+#   the data is on ("/" for the root filesystem) and the path the data has in
+#   the running system once every bind is followed. probe_public_carry() needs
+#   the pair: the second minus the first is where the data sits on its own
+#   filesystem. Fails, printing nothing, on a bind that points into itself.
+#   Reads the caller-set FSTAB_TABLE.
+fstab_follow() {
     local path=$1 hops=0 mp kind src
     local best best_kind best_src bestlen rest
     while [ "$hops" -lt 16 ]; do
@@ -625,8 +643,8 @@ fstab_realpath() {
             fi
         done <<<"$FSTAB_TABLE"
         # Nothing but / above it: the path is already a root-filesystem path.
-        [ -n "$best" ] || { printf '%s\n' "$path"; return 0; }
-        [ "$best_kind" = bind ] || { printf '%s\n' "$best"; return 1; }
+        [ -n "$best" ] || { printf '/\t%s\n' "$path"; return 0; }
+        [ "$best_kind" = bind ] || { printf '%s\t%s\n' "$best" "$path"; return 0; }
         rest=${path#"$best"}
         path="$best_src$rest"
         hops=$((hops + 1))
@@ -896,7 +914,16 @@ report_exclude_audit() {
     fi
     if [ "$foreign" -gt 0 ]; then
         summary_row "" "$foreign rule(s) name paths on ${fslist[*]}, off the root filesystem: -x never copies them,"
-        summary_row "" "  but a mount the target keeps still carries that data on the clone (Phase 4 says which survived)"
+        if [ "$PUBLIC" -eq 1 ] && [ ${#PUBLIC_CARRY[@]} -gt 0 ]; then
+            # No mount survives into a public image, but the package files
+            # copied from behind one go through these rules too.
+            summary_row "" "  and no mount survives into a public image -- but those under a mount the copy takes package"
+            summary_row "" "  files from (\"Public:\" names it) filter that copy"
+        elif [ "$PUBLIC" -eq 1 ]; then
+            summary_row "" "  and no mount survives into a public image, so they change nothing"
+        else
+            summary_row "" "  but a mount the target keeps still carries that data on the clone (Phase 4 says which survived)"
+        fi
     fi
 }
 
@@ -1166,6 +1193,21 @@ public_owner_test() {
         }'
 }
 
+# public_leftover_collapse — sorted "L<TAB><path>" lines from public_owner_test,
+#   down to the topmost of each run (a directory stands for everything in it),
+#   then "N<TAB><how many L lines there were>". Any other line passes through.
+#   Shared by the two scans whose refusal is one list: public_scan_owners() and
+#   probe_public_carry().
+public_leftover_collapse() {
+    awk -F'\t' '$1 == "L" {
+                    n++;
+                    if (top != "" && substr($2, 1, length(top)) == top) next;
+                    print; top = ($2 ~ /\/$/) ? $2 : ""; next;
+                }
+                { print }
+                END { print "N\t" n + 0 }'
+}
+
 # public_scan_owners — ask rsync what the root transfer would carry, owners and
 #   all: a dry run with exactly the rules root_filters() assembles, against a
 #   destination that does not exist (the trick swapfile_excluded() uses), so
@@ -1198,14 +1240,7 @@ public_scan_owners() {
                                          substr(p, 1, 10) == "var/spool/")) print "E\t/" p;
                       print $1 " " $2 " /" p;
                   }' |
-             public_owner_test | LC_ALL=C sort |
-             awk -F'\t' '$1 == "L" {
-                             n++;
-                             if (top != "" && substr($2, 1, length(top)) == top) next;
-                             print; top = ($2 ~ /\/$/) ? $2 : ""; next;
-                         }
-                         { print }
-                         END { print "N\t" n + 0 }')
+             public_owner_test | LC_ALL=C sort | public_leftover_collapse)
     # 23/24 are "some files could not be read / vanished": a live source does
     # that, and the files it did list are still the transfer. Anything else, or
     # no answer at all, means nothing was checked -- which must not read as clean.
@@ -1229,6 +1264,277 @@ public_scan_owners() {
         esac
         PUBLIC_MENTIONS+=("$path")
     done < <(printf '%s\0' "${etc[@]/#/$SRC}" | sudo xargs -0 -r grep -lIwF "${pats[@]}" -- 2>/dev/null | sort)
+}
+
+# -----------------------------------------------------------------------------
+# Package files behind a mount (--public)
+# -----------------------------------------------------------------------------
+# The root transfer carries the root filesystem alone, and Phase 4 takes every
+# mount but the target's own out of a public image's fstab. So a package whose
+# files the source brings in through a mount -- Chrome in /opt, bound from a
+# data partition -- would arrive as a name in dpkg's database with nothing on
+# disk, which is how v1.3 of the public image shipped without a browser. Those
+# files are copied instead from the filesystem they are on, read-only, and only
+# the ones dpkg lists for a package that stays installed: whatever else that
+# filesystem holds is none of the image's business. They go through a view in
+# which each mount point's data sits at its own path, so that root_filters()
+# applies to them exactly as it would without the mount (--exclude-from and the
+# --public rules), and the ownership scan sees them too.
+
+# carry_rsync <rsync option>... <destination> — rsync from that view. In a mount
+#   namespace of its own (unshare's is private: nothing reaches the host, and
+#   everything goes with it, interrupted or not) a tmpfs goes over
+#   PUBLIC_CARRY_DIR/view and each mount point's data is bound read-only at its
+#   own path in it. The sources are "<view>/./<mount point>/", so --relative
+#   sends each file under the name the running system gives it, and anchored
+#   rules match as in the root transfer. A carrier the host has mounted is used
+#   through that mount -- the kernel refuses a second mount that would change
+#   its read-only state -- picked by the filesystem root it shows, so that a
+#   bind of a subdirectory is not taken for the whole; any other is mounted
+#   read-only on PUBLIC_CARRY_DIR/fs. Reads PUBLIC_CARRY, PUBLIC_CARRY_DIR.
+carry_rsync() {
+    sudo unshare --mount /bin/bash -s -- "$PUBLIC_CARRY_DIR" "${#PUBLIC_CARRY[@]}" \
+        "${PUBLIC_CARRY[@]}" "$@" <<'EOF'
+set -e
+dir=$1; n=$2; shift 2
+rows=("${@:1:n}"); shift "$n"
+dest=${!#}; set -- "${@:1:$#-1}"
+mount -t tmpfs -o mode=755 carry-view "$dir/view"
+mount -t tmpfs -o mode=700 carry-fs "$dir/fs"
+k=0; srcs=()
+for row in "${rows[@]}"; do
+    IFS=$'\t' read -r mp dev sub <<<"$row"
+    top=""
+    while read -r target root; do
+        target=$(printf '%b' "$target"); root=$(printf '%b' "$root")   # \x20 and the like
+        case "$sub/" in "${root%/}/"*) top=$target${sub#"${root%/}"}; break ;; esac
+    done < <(findmnt -rn -o TARGET,FSROOT --source "$dev" 2>/dev/null || true)
+    if [ -z "$top" ]; then
+        k=$((k + 1)); mkdir "$dir/fs/$k"
+        mount -r -o noatime "$dev" "$dir/fs/$k"
+        top=$dir/fs/$k$sub
+    fi
+    [ -d "$dir/view$mp" ] || mkdir -p "$dir/view$mp"
+    mount --bind -o ro "$top" "$dir/view$mp"
+    srcs+=("$dir/view/.$mp/")
+done
+exec rsync "$@" "${srcs[@]}" "$dest"
+EOF
+}
+
+# probe_public_carry — before the gate, on the mount probe_source_swapfiles()
+#   holds: the files dpkg lists for every package that stays installed (none of
+#   PURGE_SET) which a mount puts off the root filesystem, where that mount's
+#   data really is, and what the copy would carry once root_filters() has had
+#   its say -- asked of rsync itself, a dry run against a destination that does
+#   not exist, as public_scan_owners() asks. Whatever it would carry that
+#   belongs to nobody joins that scan's refusal. A mount whose data IS on the
+#   root filesystem (a bind rooted on /) needs nothing: it is in the transfer,
+#   and the bind stays. A package's files that the rules leave out are a
+#   warning (the package will not work: purge it instead); a mount whose data
+#   cannot be read here is a refusal, PUBLIC_CARRY_BROKEN. Fills PUBLIC_CARRY
+#   ("<mount point>\t<device>\t<path on it>", parents first), PUBLIC_CARRY_PKGS
+#   ("<package>\t<files carried>\t<left out>\t<missing on the source too>"),
+#   PUBLIC_CARRY_FILES/_BYTES, PUBLIC_CARRY_DIR (the rules, and the list of what
+#   is carried that verify_public() checks) and PUBLIC_CARRY_PROBED. Reads SRC,
+#   MNT, FSTAB_TABLE, PURGE_SET and what root_filters() reads.
+probe_public_carry() {
+    local mp kind src r fs path dev role name bare native listed pkgs row rc=0 tag n
+    local -a mps=() lists=()
+    local -A want=() fsdev=() follow=()
+    PUBLIC_CARRY=(); PUBLIC_CARRY_PKGS=(); PUBLIC_CARRY_BROKEN=()
+    PUBLIC_CARRY_FILES=0; PUBLIC_CARRY_BYTES=0; PUBLIC_CARRY_PROBED=0
+    [ -r "$SRC/var/lib/dpkg/status" ] || return 0
+    # The mount points whose data is on another filesystem, parents first (a tab
+    # sorts before "/"). /boot and the ESP are roles of this run, copied or made
+    # on terms of their own.
+    while IFS=$'\t' read -r mp kind src; do
+        [ -n "$mp" ] || continue
+        if [ "$kind" = fs ]; then fsdev[$mp]=$src; fi
+        case "$mp" in /boot|/boot/*) continue ;; esac
+        if ! r=$(fstab_follow "$mp"); then mps+=("$mp"); follow[$mp]=""; continue; fi
+        [ "${r%%$'\t'*}" != / ] || continue
+        mps+=("$mp"); follow[$mp]=$r
+    done < <(LC_ALL=C sort <<<"$FSTAB_TABLE")
+    if [ ${#mps[@]} -eq 0 ]; then PUBLIC_CARRY_PROBED=1; return 0; fi
+
+    # The installed packages the purge leaves, by their dpkg names -- which are
+    # the names of their file lists. apt calls a native package by its bare
+    # name, so each is looked up both ways (as purge_still_installed() does).
+    native=$(dpkg --print-architecture 2>/dev/null) || native=""
+    for name in ${PURGE_SET[@]+"${PURGE_SET[@]}"}; do want[$name]=1; done
+    while read -r name; do
+        bare=${name%":$native"}
+        [ -z "${want[$name]:-}" ] && [ -z "${want[$bare]:-}" ] || continue
+        if [ -r "$SRC/var/lib/dpkg/info/$name.list" ]; then lists+=("$SRC/var/lib/dpkg/info/$name.list"); fi
+    done < <(dpkg-query --admindir="$SRC/var/lib/dpkg" -W -f='${db:Status-Abbrev}\t${binary:Package}\n' 2>/dev/null |
+             awk -F'\t' 'substr($1, 2, 1) !~ /[nc]/ { print $2 }')
+    [ ${#lists[@]} -gt 0 ] || return 0
+
+    # Each listed path under one of those mount points, by the longest that
+    # holds it: "<mount point>\t<package>\t<path>". The mount point itself is a
+    # directory of the root filesystem, and in the transfer already.
+    listed=$(MPS=$(printf '%s\n' "${mps[@]}") awk '
+        BEGIN { n = split(ENVIRON["MPS"], m, "\n") }
+        FNR == 1 { pkg = FILENAME; sub(/^.*\//, "", pkg); sub(/\.list$/, "", pkg) }
+        {
+            best = "";
+            for (i = 1; i <= n; i++)
+                if (index($0, m[i] "/") == 1 && length(m[i]) > length(best)) best = m[i];
+            if (best != "") print best "\t" pkg "\t" $0;
+        }' "${lists[@]}")
+    if [ -z "$listed" ]; then PUBLIC_CARRY_PROBED=1; return 0; fi
+
+    for mp in "${mps[@]}"; do
+        pkgs=$(awk -F'\t' -v mp="$mp" '$1 == mp { print $2 }' <<<"$listed" | sort -u | paste -sd' ' -)
+        [ -n "$pkgs" ] || continue
+        r=${follow[$mp]}
+        if [ -z "$r" ]; then
+            PUBLIC_CARRY_BROKEN+=("$mp: a bind that leads back into itself (packages: $pkgs)")
+            continue
+        fi
+        fs=${r%%$'\t'*}; path=${r#*$'\t'}
+        dev=$(remap_spec_dev "${fsdev[$fs]:-}")
+        if [ -z "$dev" ]; then
+            PUBLIC_CARRY_BROKEN+=("$mp: its data is on $fs (${fsdev[$fs]:-?}), no disk attached here (packages: $pkgs)")
+            continue
+        fi
+        role=$(remap_role_of "$dev")
+        if [ -n "$role" ]; then
+            PUBLIC_CARRY_BROKEN+=("$mp: its data is on $dev, $role of this run (packages: $pkgs)")
+            continue
+        fi
+        path=${path#"$fs"}
+        PUBLIC_CARRY+=("$mp"$'\t'"$dev"$'\t'"${path:-/}")
+    done
+    if [ ${#PUBLIC_CARRY[@]} -eq 0 ]; then PUBLIC_CARRY_PROBED=1; return 0; fi
+
+    PUBLIC_CARRY_DIR=$(mktemp -d /tmp/install-carry.XXXXXX) || { PUBLIC_CARRY_DIR=""; return 0; }
+    mkdir "$PUBLIC_CARRY_DIR/view" "$PUBLIC_CARRY_DIR/fs"
+    # The packages' paths under the mount points that can be read, and the
+    # rules that let exactly those through: "+" for each mount point (rsync
+    # filters the top of each source too) and each path, with "- *" after them
+    # on the command line. Escaped as rsync_pattern_escape() does.
+    for row in "${PUBLIC_CARRY[@]}"; do printf '%s\n' "${row%%$'\t'*}"; done > "$PUBLIC_CARRY_DIR/mps"
+    awk -F'\t' 'NR == FNR { ok[$0] = 1; next } ($1 in ok)' "$PUBLIC_CARRY_DIR/mps" - \
+        <<<"$listed" > "$PUBLIC_CARRY_DIR/listed"
+    { cat "$PUBLIC_CARRY_DIR/mps"; cut -f3 "$PUBLIC_CARRY_DIR/listed"; } |
+        awk '{ gsub(/[\\*?[]/, "\\\\&"); print "+ " $0 }' > "$PUBLIC_CARRY_DIR/rules"
+
+    info "Listing the files of installed packages that the source keeps behind a mount (--public)..."
+    root_filters
+    carry_rsync -n -a -x -R --no-implied-dirs --numeric-ids --out-format='%U %G %l %n' \
+        "${ROOT_FILTERS[@]}" --filter="merge $PUBLIC_CARRY_DIR/rules" --filter='- *' \
+        "$MNT/.public-probe/" > "$PUBLIC_CARRY_DIR/carried" || rc=$?
+    case "$rc" in 0|23|24) ;; *) return 0 ;; esac
+    carry_rsync -n -a -x -R --no-implied-dirs --out-format='%n' \
+        --filter="merge $PUBLIC_CARRY_DIR/rules" --filter='- *' \
+        "$MNT/.public-probe/" > "$PUBLIC_CARRY_DIR/present" || rc=$?
+    case "$rc" in 0|23|24) ;; *) return 0 ;; esac
+
+    # Per package: the files (not directories) carried, the ones there that the
+    # rules leave out, and the ones dpkg lists that the source lacks as well.
+    # The carried paths go to the list verify_public() checks.
+    while IFS=$'\t' read -r tag name n r path; do
+        case "$tag" in
+            P) PUBLIC_CARRY_PKGS+=("$name"$'\t'"$n"$'\t'"$r"$'\t'"$path") ;;
+            S) PUBLIC_CARRY_FILES=$name; PUBLIC_CARRY_BYTES=$n ;;
+        esac
+    done < <(awk -F'\t' -v list="$PUBLIC_CARRY_DIR/list" '
+        FILENAME == ARGV[1] {
+            p = $0; sub(/^[^ ]+ [^ ]+ [^ ]+ /, "", p); split($0, f, " ");
+            d = (p ~ /\/$/); sub(/\/$/, "", p); p = "/" p;
+            car[p] = 1; print p > list;
+            if (d) dir[p] = 1; else { files++; bytes += f[3] }
+            next;
+        }
+        FILENAME == ARGV[2] { p = $0; d = (p ~ /\/$/); sub(/\/$/, "", p); p = "/" p; pres[p] = 1; if (d) dir[p] = 1; next }
+        {
+            if (!($2 in seen)) { seen[$2] = 1; order[++n] = $2 }
+            if ($3 in dir) next;
+            if ($3 in car) c[$2]++; else if ($3 in pres) l[$2]++; else a[$2]++;
+        }
+        END {
+            for (i = 1; i <= n; i++) printf "P\t%s\t%d\t%d\t%d\n", order[i], c[order[i]], l[order[i]], a[order[i]];
+            printf "S\t%d\t%.0f\n", files, bytes;
+        }' "$PUBLIC_CARRY_DIR/carried" "$PUBLIC_CARRY_DIR/present" "$PUBLIC_CARRY_DIR/listed")
+
+    while IFS=$'\t' read -r tag path; do
+        case "$tag" in
+            L) PUBLIC_LEFTOVERS+=("$path") ;;
+            N) PUBLIC_LEFTOVER_N=$((PUBLIC_LEFTOVER_N + path)) ;;
+        esac
+    done < <(awk '{ p = $0; sub(/^[^ ]+ [^ ]+ [^ ]+ /, "", p); print $1 " " $2 " /" p }' "$PUBLIC_CARRY_DIR/carried" |
+             public_owner_test | LC_ALL=C sort | public_leftover_collapse)
+    PUBLIC_CARRY_PROBED=1
+}
+
+# carry_package_files — Phase 3, straight after the root rsync: the copy that
+#   probe_public_carry() previewed, through the same view and with the same
+#   rules, now for real. Reads PUBLIC_CARRY*, RSYNC_OPTS, ROOT_FILTERS, MNT.
+carry_package_files() {
+    local row mp dev sub
+    local -a opts=() srcs=()
+    [ ${#PUBLIC_CARRY[@]} -gt 0 ] || return 0
+    opts=("${RSYNC_OPTS[@]}" -R --no-implied-dirs "${ROOT_FILTERS[@]}"
+          --filter="merge $PUBLIC_CARRY_DIR/rules" --filter='- *')
+    echo "Rsyncing the $PUBLIC_CARRY_FILES file(s) of installed packages that the source keeps behind a mount..."
+    if [ "$DRY_RUN" -eq 1 ]; then
+        for row in "${PUBLIC_CARRY[@]}"; do
+            IFS=$'\t' read -r mp dev sub <<<"$row"
+            echo "[dry-run] in a mount namespace of its own: $sub on $dev bound read-only at $PUBLIC_CARRY_DIR/view$mp"
+            srcs+=("$PUBLIC_CARRY_DIR/view/.$mp/")
+        done
+        run rsync "${opts[@]}" "${srcs[@]}" "$MNT/"
+        return 0
+    fi
+    carry_rsync "${opts[@]}" "$MNT/" ||
+        die "--public: the files of installed packages behind a mount could not be copied (rsync's messages are above)."
+}
+
+# report_public_carry — the summary's lines for probe_public_carry(): where each
+#   mount point's data really is and the packages copied from there, a package
+#   the rules leave half there, and the files no one can read here (refused).
+#   Reads PUBLIC_CARRY*.
+report_public_carry() {
+    local row mp dev sub pkg c l a item line=""
+    local -a half=()
+    if [ "$PUBLIC_CARRY_PROBED" -eq 0 ]; then
+        summary_row "" "NOT CHECKED: which installed packages keep files behind a mount (a real run refuses)"
+        return 0
+    fi
+    if [ ${#PUBLIC_CARRY[@]} -eq 0 ] && [ ${#PUBLIC_CARRY_BROKEN[@]} -eq 0 ]; then
+        summary_row "" "no installed package keeps a file behind a mount: the copy holds every package whole"
+    fi
+    if [ ${#PUBLIC_CARRY[@]} -gt 0 ]; then
+        summary_row "" "packages with files behind a mount, which the copy takes from where they are ($PUBLIC_CARRY_FILES files, $(human_size "$PUBLIC_CARRY_BYTES")):"
+        for row in "${PUBLIC_CARRY[@]}"; do
+            IFS=$'\t' read -r mp dev sub <<<"$row"
+            summary_row "" "  $mp <- $sub on $dev, read-only"
+        done
+        for row in ${PUBLIC_CARRY_PKGS[@]+"${PUBLIC_CARRY_PKGS[@]}"}; do
+            IFS=$'\t' read -r pkg c l a <<<"$row"
+            item="$pkg ($c files"
+            if [ "$a" -gt 0 ]; then item+="; $a missing on the source too"; fi
+            item+=")"
+            if [ "$l" -gt 0 ]; then half+=("$pkg: $l of $((c + l)) files"); fi
+            if [ -n "$line" ] && [ $((${#line} + ${#item})) -gt 94 ]; then
+                summary_row "" "    $line,"
+                line=""
+            fi
+            line+="${line:+, }$item"
+        done
+        [ -z "$line" ] || summary_row "" "    $line"
+    fi
+    if [ ${#half[@]} -gt 0 ]; then
+        summary_row "" "WARNING: --exclude-from or the --public rules leave out files of installed packages, which then"
+        summary_row "" "  will not work -- purge them (--purge-from) to leave them out whole:"
+        for row in "${half[@]}"; do summary_row "" "  $row"; done
+    fi
+    if [ ${#PUBLIC_CARRY_BROKEN[@]} -gt 0 ]; then
+        summary_row "" "REFUSED: installed packages keep files behind a mount whose data cannot be read here:"
+        for row in "${PUBLIC_CARRY_BROKEN[@]}"; do summary_row "" "  $row"; done
+    fi
 }
 
 # report_public — the summary's "Public:" block: what goes, what is regenerated
@@ -1271,6 +1577,7 @@ report_public() {
     if [ ${#units[@]} -gt 0 ]; then
         summary_row "" "  units running as them, not copied: ${units[*]}"
     fi
+    report_public_carry
     summary_row "" "machine-id \"uninitialized\" (first boot), SSH host keys made at first boot, stock /etc/hosts"
     if [ -n "$PUBLIC_RESOLVER" ]; then
         summary_row "" "  with no 127.0.1.1 line: $PUBLIC_RESOLVER answers for whatever name the owner gives it"
@@ -4032,6 +4339,15 @@ verify_public() {
             sudo grep -q -- "-v lo=$PUBLIC_UID_MIN -v hi=$PUBLIC_UID_MAX " "$MNT$SETUP_INITRAMFS_UNIT" &&
             sudo test -L "$MNT/etc/systemd/system/multi-user.target.wants/${SETUP_INITRAMFS_UNIT##*/}"
     }
+    # Every path probe_public_carry() listed for the copy from behind a mount
+    # (the packages the purge then took are not in the list). The list is this
+    # run's own file: the shell reads it, and only the tests need root.
+    carried_all_there() {
+        # shellcheck disable=SC2024
+        [ -z "$(sudo bash -c 'while IFS= read -r p; do
+                                  [ -e "$1$p" ] || [ -L "$1$p" ] || { printf "%s\n" "$p"; break; }
+                              done' _ "$MNT" < "$PUBLIC_CARRY_DIR/list")" ]
+    }
     no_unit_runs_as_them() {
         [ -n "$PUBLIC_WHO" ] || return 0
         ! sudo grep -rqE "^[[:space:]]*(User|Group)=($PUBLIC_WHO)[[:space:]]*$" "$MNT/etc/systemd/system"
@@ -4091,6 +4407,10 @@ verify_public() {
     fi
     vcheck "the root has no sparse_super2 (the first boot grows it while mounted)" \
         fs_lacks "$TGT_ROOT" sparse_super2
+    if [ ${#PUBLIC_CARRY[@]} -gt 0 ]; then
+        vcheck "the files of installed packages that the source keeps behind a mount are all here ($PUBLIC_CARRY_FILES)" \
+            carried_all_there
+    fi
     vcheck "no unit in /etc/systemd/system runs as a removed account" no_unit_runs_as_them
     vcheck "fstab holds nothing but the target's own filesystems: nothing in /home, no disabled line" fstab_own_only
 }
@@ -4489,6 +4809,13 @@ PUBLIC_NETPLAN=()             # /etc/netplan/*.yaml renamed to *.yaml.backup
 PUBLIC_MENTIONS=()            # config/state files still naming a removed account
 PUBLIC_LEFTOVERS=()           # topmost transferred paths owned by nobody left
 PUBLIC_LEFTOVER_N=0           # ...and how many files that is in all
+PUBLIC_CARRY=()               # "<mount point> <device> <path on it>": package files copied from there
+PUBLIC_CARRY_PKGS=()          # "<package> <files carried> <left out by rules> <missing on the source>"
+PUBLIC_CARRY_BROKEN=()        # mount points with package files that cannot be read here: refused
+PUBLIC_CARRY_FILES=0          # files (not directories) carried, and their bytes
+PUBLIC_CARRY_BYTES=0
+PUBLIC_CARRY_PROBED=0         # 0 = which packages keep files behind a mount was not read
+PUBLIC_CARRY_DIR=""           # the carry's rules, lists and (empty) view directories
 PUBLIC_FILTERS=()
 PUBLIC_WHO=""                 # "name|uid|group..." -- a regex of who is removed
 PUBLIC_RESOLVER=""            # what answers for the hostname without /etc/hosts, if anything
@@ -5258,6 +5585,13 @@ cleanup() {
     if [ "$MNT_AUTO" -eq 1 ]; then rmdir "$MNT" 2>/dev/null || true; fi
     if [ "$SRC_AUTO" -eq 1 ]; then rmdir "$SRC" 2>/dev/null || true; fi
     if [ -n "${FSTAB_REPORT_DIR:-}" ]; then rm -rf "$FSTAB_REPORT_DIR"; fi
+    # Its view and carrier directories are mounted only in a namespace that is
+    # gone by now: rmdir them, and never rm -r the lot.
+    if [ -n "${PUBLIC_CARRY_DIR:-}" ]; then
+        rmdir "$PUBLIC_CARRY_DIR/view" "$PUBLIC_CARRY_DIR/fs" 2>/dev/null || true
+        rm -f "${PUBLIC_CARRY_DIR:?}"/{mps,listed,rules,carried,present,list}
+        rmdir "$PUBLIC_CARRY_DIR" 2>/dev/null || true
+    fi
 }
 trap cleanup EXIT
 # Turn fatal signals into a normal exit so the EXIT trap runs (bash does not
@@ -6091,6 +6425,18 @@ if [ $PUBLIC -eq 1 ]; then
             die "--public: the copy would carry $PUBLIC_LEFTOVER_N file(s) owned by a removed or orphaned account (listed above). Add those paths to --exclude-from and run again."
         fi
     fi
+    # A package whose files cannot be read here would ship as a name in dpkg's
+    # database with nothing on disk: v1.3's missing browser, refused instead.
+    if [ "$PUBLIC_PROBED" -eq 1 ] && [ "$PUBLIC_CARRY_PROBED" -eq 0 ] && [ "$DRY_RUN" -eq 0 ]; then
+        die "--public could not read which installed packages keep files behind a mount, so it cannot tell whether the image would hold them whole."
+    fi
+    if [ ${#PUBLIC_CARRY_BROKEN[@]} -gt 0 ]; then
+        if [ "$DRY_RUN" -eq 1 ]; then
+            echo "  (a real run REFUSES here: installed packages keep files that cannot be read here -- see \"Public:\")"
+        else
+            die "--public: installed packages keep files behind a mount whose data cannot be read here (listed above under \"Public:\"). Attach that disk, or purge those packages with --purge-from."
+        fi
+    fi
 fi
 # --purge-from refuses here for the same two reasons: a purge nobody could
 # preview, and one that would take what the run or the image cannot do without.
@@ -6324,6 +6670,9 @@ if [ $MIGRATE_ROOT -eq 1 ]; then
     # first. --keep-cache is the one way to keep the caches: it empties the array.
     root_filters
     run sudo rsync "${RSYNC_OPTS[@]}" "${ROOT_FILTERS[@]}" "$SRC/" "$MNT/"
+    # The files of installed packages that a mount keeps off the root
+    # filesystem, from where they are, under the same rules (--public).
+    if [ "$PUBLIC" -eq 1 ]; then carry_package_files; fi
     # What --preserve kept, measured NOW: Phase 4 legitimately rewrites some of
     # it later (write_identity on a preserved /etc/hosts), and only the rsync's
     # hands are being checked.

@@ -17,7 +17,7 @@ gfortran*
 libboost*-dev
 
 # Applications (GiB): zoom 0.9, Stellarium 0.8, LibreOffice 0.5, deskreen 0.4,
-# calibre 0.4, VirtualBox 0.2, pandoc 0.2, qemu-user 0.1.
+# calibre 0.4, VirtualBox 0.2, pandoc 0.2.
 zoom
 stellarium*
 libreoffice*
@@ -25,7 +25,10 @@ deskreen*
 calibre*
 virtualbox*
 pandoc*
-qemu-user*
+# wolframscript stays out for its licence. exclude-personal.txt drops its files
+# (/opt/Wolfram/), and install.sh leaves out a package's files only with a
+# warning that it will not work: purged, it is gone whole.
+wolframscript
 
 # Every kernel but the newest: its image, modules, tools, headers and the
 # NVIDIA objects built for it (0.5 GiB for one old version).
