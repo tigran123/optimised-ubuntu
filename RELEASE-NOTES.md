@@ -27,7 +27,8 @@ Ubuntu release, and is not endorsed by Canonical (Ubuntu is their trademark).
 - **A disk of at least 14 GiB** (15,032,385,536 bytes), which any disk sold as
   16 GB has: an internal disk, a USB stick or a microSD card behind a USB
   adapter. The image fills the whole disk at first boot, so a bigger disk is
-  simply more space.
+  simply more space, unless you
+  [keep part of it for data](#keeping-part-of-the-disk-for-data).
 - **Secure Boot turned off** in the firmware setup, if your machine has it.
   The image's boot loader is not signed.
 
@@ -73,6 +74,42 @@ target is the **whole disk**, not a partition on it.
   xzcat Ubuntu-26-Public-v1.4.img.xz | sudo dd of=/dev/rdiskN bs=4m
   ```
 
+### Keeping part of the disk for data
+
+On a disk bigger than the image, you can set aside the end of the disk as an
+exFAT partition that Windows, macOS, phones and tablets can read. The same USB
+stick then boots the system and carries your files. Do this **after writing
+the image and before its first boot**. The first boot grows the system up to
+the next partition, or to the end of the disk if there is none.
+
+On Linux, with `/dev/sdX` the disk you have just written (the commands come
+from the `gdisk` and `exfatprogs` packages):
+
+```bash
+sudo sgdisk -e -n 4:-38G:0 -t 4:0700 -c 4:DATA /dev/sdX
+sudo mkfs.exfat -L DATA /dev/sdX4
+sudo eject /dev/sdX
+```
+
+- `-e` moves the backup copy of the partition table to the end of the disk.
+  Writing the image leaves it at the 14 GiB mark, and until it moves, nothing
+  beyond that point can be partitioned.
+- `-n 4:-38G:0` makes the last 38 GiB of the disk into partition 4. The system
+  gets the rest, minus 258 MiB for its boot partitions. On a 58.6 GiB stick
+  (sold as 64 GB), that leaves it about 20.3 GiB. You can pick another size,
+  but leave the system room to grow: it already uses about 9 GiB.
+- `-t 4:0700` sets the partition type to "Microsoft basic data", the type
+  Windows, macOS and Android look for. Android shows only partitions of this
+  type, so a phone sees DATA and none of the system's partitions.
+
+`lsblk /dev/sdX` should then list four partitions, the last one `exfat`. In
+the running system, DATA appears in Files like any USB drive. Windows shows it
+from Windows 10 version 1703 onwards. Whether a phone or tablet reads exFAT
+depends on its maker, so test the ones you plan to use.
+
+If the disk has already booted, the system fills it. Making space then means
+shrinking the system's filesystem from another computer.
+
 ## Trying it in VirtualBox
 
 The `.vdi.xz` is the same system, unbooted, as a VirtualBox disk.
@@ -109,8 +146,8 @@ Media → Copy*: VirtualBox refuses to register the same disk twice.
    - **GUI Portable Image** (the default) is the desktop;
    - **TTY Portable Image** starts a text console without a desktop;
    - **Memory test (memtest86+)** checks the RAM.
-3. On the first boot, the system grows to fill the disk on its own; this takes
-   seconds. It also generates a new machine ID and new SSH host keys.
+3. On the first boot, the system grows to fill the disk on its own, stopping
+   at the data partition if you made one; this takes seconds. It also generates a new machine ID and new SSH host keys.
 4. The setup wizard asks for your language, keyboard, account, privacy
    settings and time zone. The computer's name is set on the account page:
    until then the machine is called `ubuntu`.
