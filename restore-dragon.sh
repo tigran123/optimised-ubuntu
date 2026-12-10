@@ -6,11 +6,10 @@ set -euo pipefail
 # onto the internal disks as init-dragon.sh laid them out -- BIOS Boot, the ESP
 # and /boot on the 2TB SATA SSD the BIOS can read, whose fourth partition holds
 # /Audio and /Books as /data/disk2, / and /data/disk3 on the NVMe -- and
-# --preserve keeps what
-# init-dragon.sh made dragon's own: its addresses, its machine-id and its log
-# (which also keeps the workstation's log off dragon).
+# --preserve keeps what init-dragon.sh made dragon's own: its addresses, its
+# machine-id and its log (which also keeps the workstation's log off dragon).
 # The T7's data partition is mirrored afterwards, never alongside (see
-# backup.sh), and without Chrome's caches.
+# backup.sh), without Chrome's caches and keeping dragon's Wolfram licences.
 # Run from a third system, with neither the T7 nor the internal disks in use.
 #
 #     restore-dragon.sh [install.sh options]
@@ -105,10 +104,18 @@ if [ "$DRY_RUN" -eq 1 ]; then exit 0; fi
 # Sync data, without Chrome's caches (see backup.sh). Both sides on private
 # mount points, so nothing the booted system has under /data is hidden or
 # written through.
+# The Wolfram licences are dragon's own, like its addresses, but --preserve
+# cannot keep them: /home is on this partition, not on the root. Each mathpass
+# line is valid only for the MathID it names, which follows the machine-id, so
+# the workstation's file never holds one for dragon, and copying it over
+# dragon's made both products ask to be registered again. Mathematica 14 reads
+# ~/.Mathematica, Wolfram Engine 15 ~/.WolframEngine. An exclude, not a hide:
+# it also keeps --delete from removing dragon's copy.
 RAW=$(mktemp -d /tmp/restore-data.XXXXXX)
 DST=$(mktemp -d /tmp/restore-disk3.XXXXXX)
 sudo mount -r -o noatime "$SRC_DATA" "$RAW"
 sudo mount "$DISK3" "$DST"
 sudo rsync --exclude=/swap --exclude=/lost+found --delete \
            --filter='H /home/*/.cache/google-chrome/' --filter='H /home/*/.cache/google-chrome-headless/' \
+           --exclude='/home/*/.Mathematica/Licensing/mathpass' --exclude='/home/*/.WolframEngine/Licensing/mathpass' \
            -ahvHAX "$RAW/" "$DST/"
