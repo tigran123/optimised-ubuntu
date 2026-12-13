@@ -5,3 +5,4 @@
 *.vdi.xz
 *.vdi.xz.sha256
 md5sums.txt
+.claude/
