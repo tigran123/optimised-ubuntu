@@ -9,10 +9,10 @@ set -euo pipefail
 #     /Audio and /Books and becomes /data/disk2, where the workstation has
 #     them (van's PM883 is laid out the same way). install.sh reformats the
 #     ESP and /boot, giving them new UUIDs; the fourth is not touched;
-#   - the clone is made dragon's own once installed (make_own, below): a
-#     machine-id of its own, none of the workstation's log, and dragon's
-#     addresses, since the workstation's netplan would put a second machine on
-#     192.168.1.4 and 192.168.2.4;
+#   - the clone is made dragon's own: install.sh gives it a machine-id of its
+#     own and leaves the workstation's log behind (--machine-id), and make_own,
+#     below, puts dragon's addresses in its netplan, since the workstation's
+#     would put a second machine on 192.168.1.4 and 192.168.2.4;
 #   - Chrome's caches stay out of the data mirror, as in backup.sh.
 # Everything on the NVMe (/ and /data/disk3) is lost, and so is what the ESP
 # and /boot held; dragon's other disks are not touched.
@@ -176,32 +176,22 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# make_own <root partition> -- make the installed clone dragon's, before it
-#   ever boots. A fresh machine-id: the workstation's would give both machines
-#   one identity, the name of their journal directories included. A concrete
-#   one, and not the "uninitialized" that --public writes, which would make
-#   dragon's first boot a first boot (ConditionFirstBoot units, systemd's unit
-#   presets) when it is a copy of a system already set up. The workstation's
-#   journal goes, so that dragon's log holds dragon's boots alone. And
-#   dragon's addresses in place of the workstation's (ADDRESSES), checked
-#   rather than trusted: left in place, the workstation's would put dragon on
-#   the workstation's own addresses. restore-dragon.sh preserves all three.
+# make_own <root partition> -- put dragon's addresses in the installed clone's
+#   netplan in place of the workstation's (ADDRESSES), before it ever boots.
+#   Checked rather than trusted: left in place, the workstation's would put
+#   dragon on the workstation's own addresses. The machine-id and the journal
+#   are not this function's: install.sh's --machine-id writes the one before it
+#   builds the initramfs, which carries a copy, and leaves the workstation's
+#   journal out of the transfer. restore-dragon.sh preserves all three.
 make_own() {
     local f pair from to stale
     local -a files
     if [ "$DRY_RUN" -eq 1 ]; then
-        echo "Then $1 gets a new /etc/machine-id, an empty /var/log/journal, and in"
-        echo "/etc/netplan/*.yaml dragon's addresses: ${ADDRESSES[*]}"
+        echo "Then $1 gets dragon's addresses in /etc/netplan/*.yaml: ${ADDRESSES[*]}"
         return 0
     fi
     OWN=$(mktemp -d /tmp/init-dragon-root.XXXXXX)
     sudo mount "$1" "$OWN"
-
-    systemd-id128 new | sudo tee "$OWN/etc/machine-id" >/dev/null
-    sudo chmod 444 "$OWN/etc/machine-id"
-    if sudo test -d "$OWN/var/log/journal"; then
-        sudo find "$OWN/var/log/journal" -mindepth 1 -delete
-    fi
 
     files=("$OWN"/etc/netplan/*.yaml)
     [ -f "${files[0]}" ] || { echo "No netplan file in the clone: give dragon its addresses by hand before it boots." >&2; exit 1; }
@@ -217,7 +207,7 @@ make_own() {
         echo "Still the workstation's addresses, in: $stale -- fix them before dragon boots." >&2
         exit 1
     fi
-    echo "==> dragon's own: machine-id $(cat "$OWN/etc/machine-id"), an empty journal, addresses ${ADDRESSES[*]}"
+    echo "==> dragon's own: machine-id $(cat "$OWN/etc/machine-id"), addresses ${ADDRESSES[*]}"
     release "$OWN"
     OWN=""
 }
@@ -261,11 +251,13 @@ fi
 # and here it is the SSD partition that holds them. /data/disk1 and 4 are the
 # workstation's own disks: they stay commented out, as they are on the T7, and
 # naming all four keeps install.sh from asking about them. The name and the
-# menu brand are given once, here: --update keeps both.
+# menu brand are given once, here: --update keeps both. The machine-id is
+# dragon's own from here on; a later re-install that is to keep it names it,
+# after the other options: init-dragon.sh --machine-id <the ID it has>.
 run ./install.sh --source-efi "$SRC_EFI" --source-root "$SRC_ROOT" \
                  --target-bios-boot "$BIOS" --target-efi "$ESP" --target-boot "$BOOT" --target-root "$ROOT" \
                  --remap /data/disk1=none --remap /data/disk2="$DISK2" --remap /data/disk3="$DISK3" --remap /data/disk4=none \
-                 --hostname dragon --brand Dragon \
+                 --hostname dragon --machine-id new --brand Dragon \
                  "${ARGS[@]}"
 
 make_own "$ROOT"

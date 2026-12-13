@@ -802,13 +802,18 @@ swap_excludes_from_preview() {
 #   /boot takes TWO rules: "- /boot/" hides it from the sender, and only the
 #   receiver-side "P /boot/" stops --delete emptying the target's /boot, since
 #   --delete-excluded demotes unqualified rules to sender-side only. With /boot
-#   inside / on both sides it simply rides along. Reads PRESERVE_FILTERS,
-#   CACHE_FILTERS, PUBLIC_FILTERS, EXCLUDE_FROM, TGT_SEP_BOOT, BOOT_PASS,
+#   inside / on both sides it simply rides along. A copy given a machine-id of
+#   its own (--machine-id) leaves the source's journal behind: journald names
+#   the directory after the ID and reads no other, so it would be dead weight
+#   that nothing ever trims. The directory itself is kept, being what makes
+#   journald log to disk. Reads PRESERVE_FILTERS, CACHE_FILTERS,
+#   PUBLIC_FILTERS, MACHINE_ID_NEW, EXCLUDE_FROM, TGT_SEP_BOOT, BOOT_PASS,
 #   SWAP_EXCLUDES.
 root_filters() {
     ROOT_FILTERS=(${PRESERVE_FILTERS[@]+"${PRESERVE_FILTERS[@]}"}
                   ${CACHE_FILTERS[@]+"${CACHE_FILTERS[@]}"}
                   ${PUBLIC_FILTERS[@]+"${PUBLIC_FILTERS[@]}"})
+    if [ -n "$MACHINE_ID_NEW" ]; then ROOT_FILTERS+=(--filter='- /var/log/journal/*'); fi
     if [ -n "$EXCLUDE_FROM" ]; then ROOT_FILTERS+=(--exclude-from="$EXCLUDE_FROM"); fi
     if [ "$TGT_SEP_BOOT" -eq 1 ] || [ "$BOOT_PASS" -eq 1 ]; then
         ROOT_FILTERS+=(--filter='- /boot/' --filter='P /boot/')
@@ -1640,8 +1645,14 @@ hosts_stock() {
 #   wizard (SETUP_INITRAMFS_UNIT), and the root grown to fill its disk at
 #   first boot (GROW_ROOT_UNIT). A name of its own also takes PRETTY_HOSTNAME
 #   out of /etc/machine-info, which GNOME would otherwise go on showing as the
-#   device name. Reads MNT, HOSTNAME_NEW, PUBLIC, PUBLIC_NETPLAN, PUBLIC_NVIDIA,
-#   PUBLIC_GROW, PUBLIC_UID_MIN/_MAX; sets SETUP_INITRAMFS_DONE.
+#   device name. --machine-id is written here as well, and here rather than
+#   by a wrapper once the run is over: Phase 5 builds the initramfs, dracut
+#   copies /etc/machine-id into it, and journald files what the initramfs logs
+#   under the ID it finds there -- under any other than the root's own, the
+#   start of every boot, the kernel's first messages included, stays in /run
+#   and never reaches the journal on disk. Reads MNT, HOSTNAME_NEW,
+#   MACHINE_ID_NEW, PUBLIC, PUBLIC_NETPLAN, PUBLIC_NVIDIA, PUBLIC_GROW,
+#   PUBLIC_UID_MIN/_MAX; sets SETUP_INITRAMFS_DONE.
 write_identity() {
     local f text
     if [ -n "$HOSTNAME_NEW" ]; then
@@ -1669,6 +1680,17 @@ write_identity() {
         fi
         sudo chown root:root "$MNT/etc/hostname" "$MNT/etc/hosts"
         sudo chmod 644 "$MNT/etc/hostname" "$MNT/etc/hosts"
+    fi
+    if [ -n "$MACHINE_ID_NEW" ]; then
+        info "Machine-id: $MACHINE_ID_NEW"
+        printf '%s\n' "$MACHINE_ID_NEW" | sudo tee "$MNT/etc/machine-id" >/dev/null
+        sudo chown root:root "$MNT/etc/machine-id"
+        sudo chmod 444 "$MNT/etc/machine-id"
+        # D-Bus reads its own file first. On Ubuntu it is a link to the one
+        # above; where it is a file, it must not go on saying the source's ID.
+        if sudo test -f "$MNT/var/lib/dbus/machine-id" && ! sudo test -L "$MNT/var/lib/dbus/machine-id"; then
+            printf '%s\n' "$MACHINE_ID_NEW" | sudo tee "$MNT/var/lib/dbus/machine-id" >/dev/null
+        fi
     fi
     [ "$PUBLIC" -eq 1 ] || return 0
     info "First boot: machine-id \"uninitialized\" (sshd-keygen makes the host keys then)."
@@ -4454,6 +4476,10 @@ verify_install() {
         fi
     }
     absent() { ! sudo grep -qF "$1" "$2"; }
+    # The newest kernel's initramfs, the one the menu entry boots. lsinitrd
+    # prints nothing for a file the image lacks, which fails the match.
+    initrd_machine_id() { sudo lsinitrd -f etc/machine-id "$MNT/boot/initrd.img" 2>/dev/null | grep -qxF "$1"; }
+    journal_empty() { [ -z "$(sudo find "$MNT/var/log/journal" -mindepth 1 -print -quit 2>/dev/null)" ]; }
     # Same, but blind to comments: a /boot entry inherited from the source and
     # disabled by rewrite_fstab() legitimately still carries the old UUID.
     absent_active() {
@@ -4631,6 +4657,18 @@ verify_install() {
         vcheck "/etc/hosts resolves $HOSTNAME_NEW to 127.0.1.1" \
             sudo awk -v h="$HOSTNAME_NEW" '$1 == "127.0.1.1" { for (i = 2; i <= NF; i++) if ($i == h) f = 1 }
                                            END { exit !f }' "$MNT/etc/hosts"
+    fi
+    # A machine-id of its own: in /etc, in the initramfs Phase 5 built (the
+    # reason it is written by this script and not after it), and with none of
+    # the source's log beside it.
+    if [ -n "$MACHINE_ID_NEW" ]; then
+        vcheck "/etc/machine-id says $MACHINE_ID_NEW" sudo grep -qxF "$MACHINE_ID_NEW" "$MNT/etc/machine-id"
+        if command -v lsinitrd >/dev/null 2>&1; then
+            vcheck "the initramfs carries that machine-id" initrd_machine_id "$MACHINE_ID_NEW"
+        else
+            echo "  [ -- ] the machine-id in the initramfs was not checked: no lsinitrd on this host"
+        fi
+        vcheck "/var/log/journal holds none of the source's log" journal_empty
     fi
     local unit
     for unit in ${MASK_UNITS[@]+"${MASK_UNITS[@]}"}; do
@@ -4851,6 +4889,8 @@ PUBLIC_NVIDIA=""              # 1 = the source has the proprietary NVIDIA module
 # alone. Not HOSTNAME: bash sets that one itself.
 HOSTNAME_ARG=""
 HOSTNAME_NEW=""
+MACHINE_ID_ARG=""             # --machine-id: "new", or the ID itself
+MACHINE_ID_NEW=""             # the ID this run writes; empty = the one the copy brings
 HOSTNAME_SRC=""               # what the source's /etc/hostname says
 HOSTNAME_TGT=""               # ...and the target's, under --update
 # --mask UNIT: systemd units the target gets masked, after the copy.
@@ -4932,6 +4972,7 @@ while [ $# -gt 0 ]; do
         --remap)          REMAP_ARGS+=("$2"); shift 2 ;;
         --public)         PUBLIC=1; shift ;;
         --hostname)       HOSTNAME_ARG="$2"; shift 2 ;;
+        --machine-id)     MACHINE_ID_ARG="$2"; shift 2 ;;
         --mask)           MASK_UNITS+=("$2"); shift 2 ;;
         --purge-from)     PURGE_FROM="$2"; shift 2 ;;
         --preserve)       PRESERVE_PATHS+=("$2"); shift 2 ;;
@@ -5078,7 +5119,8 @@ Other:
                               no account left REFUSE the run: the summary lists
                               them for --exclude-from. Needs a root this run
                               copies; refused with --update, --remap,
-                              --keep-cache and --hostname. The image is called
+                              --keep-cache, --hostname and --machine-id. The
+                              image is called
                               "ubuntu" only until its owner names it: the
                               first-boot setup always sets the hostname.
   --hostname NAME             Give the target the hostname NAME (/etc/hostname
@@ -5089,6 +5131,16 @@ Other:
                               has, so a clone named once stays named. Not with
                               --public, whose owner names the machine at first
                               boot.
+  --machine-id new|ID         Give the target a machine-id of its own: a new
+                              one, or ID (32 hex digits) when a machine being
+                              installed afresh is to keep the one it has. It
+                              is written before the initramfs is built, which
+                              carries a copy, and the source's journal is not
+                              copied. Without it the copy has the source's ID,
+                              which is right for a backup of the same machine.
+                              Only for a fresh install: under --update a clone
+                              keeps its own with --preserve /etc/machine-id
+                              --preserve /var/log/journal. Not with --public.
   --mask UNIT                 Mask the systemd unit UNIT in the target: it stays
                               installed but is never started, not even by a
                               package upgrade whose postinst runs "systemctl
@@ -5459,6 +5511,22 @@ fi
 if [ -n "$HOSTNAME_ARG" ] && ! hostname_valid "$HOSTNAME_ARG"; then
     die "--hostname must be one label of letters, digits and hyphens (at most 63, no hyphen first or last), got: $HOSTNAME_ARG"
 fi
+# --machine-id reaches /etc/machine-id, which systemd takes only as 32 lowercase
+# hex digits that are not all zero. "new" becomes an ID here, once, so that the
+# write and the verification name the same one.
+if [ -n "$MACHINE_ID_ARG" ]; then
+    if [ "$MACHINE_ID_ARG" = new ]; then
+        MACHINE_ID_NEW=$(systemd-id128 new 2>/dev/null) || MACHINE_ID_NEW=""
+        [ -n "$MACHINE_ID_NEW" ] || MACHINE_ID_NEW=$(tr -d - </proc/sys/kernel/random/uuid)
+    else
+        MACHINE_ID_NEW="$MACHINE_ID_ARG"
+    fi
+    if [[ ! "$MACHINE_ID_NEW" =~ ^[0-9a-f]{32}$ ]] || [[ "$MACHINE_ID_NEW" =~ ^0+$ ]]; then
+        die "--machine-id takes \"new\" or an ID of 32 lowercase hex digits, not all zero (cat /etc/machine-id on the machine it belongs to), got: $MACHINE_ID_ARG"
+    fi
+    [ $UPDATE -eq 0 ] || \
+        die "--machine-id gives a fresh install its ID. A clone that has one of its own keeps it through --update with --preserve /etc/machine-id --preserve /var/log/journal."
+fi
 # --mask hands its argument to systemctl, so only a plain unit name gets there.
 # A leading letter or digit also rules out "-.mount", the root filesystem.
 for mask_unit in ${MASK_UNITS[@]+"${MASK_UNITS[@]}"}; do
@@ -5520,6 +5588,8 @@ if [ $PUBLIC -eq 1 ]; then
         die "--public copies no home directory, so there is no cache for --keep-cache to keep."
     [ -z "$HOSTNAME_ARG" ] || \
         die "--hostname has nothing to name under --public: the new owner names the machine during first-boot setup, which replaces any name given here."
+    [ -z "$MACHINE_ID_ARG" ] || \
+        die "--machine-id has nothing to set under --public: the image's machine-id reads \"uninitialized\", and the first boot of each copy makes its own."
 fi
 
 # Front-load the sudo prompt before anything is acquired, so it cannot fire
@@ -5931,6 +6001,9 @@ fi
 # its accounts: on an in-place root both would be done to the source itself.
 if [ -n "$HOSTNAME_ARG" ] && [ $MIGRATE_ROOT -eq 0 ]; then
     die "--hostname needs a root filesystem this run writes, but --target-root ($TGT_ROOT) is the source's own and is left in place."
+fi
+if [ -n "$MACHINE_ID_ARG" ] && [ $MIGRATE_ROOT -eq 0 ]; then
+    die "--machine-id needs a root filesystem this run writes, but --target-root ($TGT_ROOT) is the source's own and is left in place."
 fi
 if [ $PUBLIC -eq 1 ] && [ $MIGRATE_ROOT -eq 0 ]; then
     die "--public needs a root filesystem this run copies, but --target-root ($TGT_ROOT) is the source's own: its accounts would be removed from the source itself."
@@ -6411,6 +6484,11 @@ if [ $MIGRATE_ROOT -eq 1 ]; then
     else
         summary_row "Hostname:" "\"$HOSTNAME_NEW\" ($hostname_why)"
     fi
+    if [ "$MACHINE_ID_ARG" = new ]; then
+        summary_row "" "a machine-id of its own, new (--machine-id), in place before the initramfs is built; the source's journal is not copied"
+    elif [ -n "$MACHINE_ID_NEW" ]; then
+        summary_row "" "machine-id $MACHINE_ID_NEW (--machine-id), in place before the initramfs is built; the source's journal is not copied"
+    fi
 fi
 if [ ${#MASK_UNITS[@]} -gt 0 ]; then
     summary_row "Masked:" "${MASK_UNITS[*]} (installed, but never started; systemctl unmask undoes it)"
@@ -6770,6 +6848,11 @@ if [ "$DRY_RUN" -eq 1 ]; then
         done
     elif [ -n "$HOSTNAME_NEW" ]; then
         echo "[dry-run] would write hostname \"$HOSTNAME_NEW\" to /etc/hostname and the 127.0.1.1 line of /etc/hosts"
+    fi
+    if [ "$MACHINE_ID_ARG" = new ]; then
+        echo "[dry-run] would write a new machine-id to /etc/machine-id, before the initramfs is built"
+    elif [ -n "$MACHINE_ID_NEW" ]; then
+        echo "[dry-run] would write machine-id $MACHINE_ID_NEW to /etc/machine-id, before the initramfs is built"
     fi
     if [ ${#MASK_UNITS[@]} -gt 0 ]; then
         echo "[dry-run] would disable and mask in the target: ${MASK_UNITS[*]}"

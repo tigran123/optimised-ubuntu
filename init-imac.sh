@@ -14,10 +14,11 @@ set -euo pipefail
 # be idle: run this from another system (the 840 EVO), with the Acer and the T7
 # attached and nothing on the three disks mounted.
 #
-# Five steps:
+# Four steps:
 #   1. install.sh partitions the Acer (BIOS Boot, ESP, root) and copies super's
-#      root filesystem under the name imac. Super's /data/diskN mounts, and the
-#      binds and the swap file riding on them, are disabled in the copy.
+#      root filesystem under the name imac, with a machine-id of its own and
+#      without super's log. Super's /data/diskN mounts, and the binds and the
+#      swap file riding on them, are disabled in the copy.
 #   2. /home, /usr/local and /opt are copied from super's data partition into
 #      the Acer's root filesystem, without Chrome's caches. The fstab lines that
 #      bound them in go, and the swap file moves to /swapfile, at the size of
@@ -29,8 +30,6 @@ set -euo pipefail
 #   4. The kernel options only the iMac may have go into the Acer ESP's
 #      custom.cfg, behind a test for Apple firmware, where every menu entry
 #      appends them ($esp_options) and no install.sh run rewrites them.
-#   5. The copy gets a machine-id of its own and none of super's log, and its
-#      initramfs is rebuilt, since the one install.sh made carries super's id.
 #
 # Super's root must already carry what only the iMac uses: broadcom-sta-dkms,
 # for its BCM4360 Wi-Fi, with the wl module built; /etc/modprobe.d/
@@ -38,6 +37,11 @@ set -euo pipefail
 # load (its GK107M); and tg3 in 81-lan-names.rules, which names its Ethernet
 # lan0. All three are checked first. The SSH host keys stay super's, as on
 # every clone of it.
+#
+# The machine-id is new on every run. To put the system on another disk for an
+# iMac that has one, licences and DHCP leases hanging on it, name that one
+# after the other options, where install.sh takes the last given:
+#     init-imac.sh --machine-id "$(ssh imac cat /etc/machine-id)"
 #
 # The disks are named by /dev/disk/by-id rather than as sdX, which depends on
 # what else is plugged in. The Acer is named by the drive's own serial number
@@ -186,15 +190,13 @@ DST=""     # the Acer's root
 EFI=""     # the Acer's ESP
 
 # release <mount point> -- unmount it if it is still mounted, waiting out an
-#   interrupted rsync whose writes are still being flushed. With whatever is
-#   mounted inside it (-R): step 5 binds /dev, /proc, /sys and /run into the
-#   Acer's root, and a run that dies there leaves them.
+#   interrupted rsync whose writes are still being flushed.
 release() {
     local m=$1 _i
     [ -n "$m" ] || return 0
     for _i in $(seq 1 30); do
         mountpoint -q "$m" || break
-        sudo umount -R "$m" 2>/dev/null && break
+        sudo umount "$m" 2>/dev/null && break
         sleep 2
     done
     if mountpoint -q "$m"; then
@@ -245,9 +247,11 @@ fi
 # Step 1. Neither of super's data disks is the iMac's: naming both keeps
 # install.sh from asking. No firmware entry: the Acer is never a boot disk of
 # the machine running this, which would get one if the Acer were on SATA.
+# The machine-id is install.sh's to write, not this script's afterwards: the
+# initramfs it builds carries a copy.
 ./install.sh --source "$SRC_DISK" --target "$ACER_DISK" \
              --remap /data/disk2=none --remap /data/disk3=none \
-             --hostname "$NAME" --brand "$BRAND" --no-efi-entry \
+             --hostname "$NAME" --machine-id new --brand "$BRAND" --no-efi-entry \
              "${ARGS[@]}"
 
 RAW=$(mktemp -d /tmp/imac-data.XXXXXX)
@@ -328,9 +332,6 @@ if [ "$DRY_RUN" -eq 1 ]; then
     echo
     echo "Step 4 would write the Acer ESP's boot/grub/custom.cfg:"
     custom_cfg | sed 's/^/    /'
-    echo
-    echo "Step 5 would give the Acer's root a new /etc/machine-id, empty its"
-    echo "/var/log/journal and rebuild its initramfs."
     exit 0
 fi
 
@@ -393,31 +394,6 @@ EFI=$(mktemp -d /tmp/imac-efi.XXXXXX)
 sudo mount "$(part "$ACER" 2)" "$EFI"
 custom_cfg | sudo tee "$EFI/boot/grub/custom.cfg" >/dev/null
 grub-script-check "$EFI/boot/grub/custom.cfg"
-
-# Step 5. A machine-id of its own, and a concrete one: the "uninitialized" that
-# --public writes would make the iMac's first boot a first boot. Super's log
-# goes with it, its directory being named after super's id. The initramfs is
-# rebuilt last, because dracut copies /etc/machine-id into it and install.sh
-# built this one while the id was still super's. journald files what the
-# initramfs logs under the id it finds there, and with two different ids that
-# part of every boot, the kernel's first messages included, stays in /run and
-# never reaches the journal on disk.
-echo "==> The iMac's own machine-id, an empty journal, the initramfs rebuilt"
-systemd-id128 new | sudo tee "$DST/etc/machine-id" >/dev/null
-sudo chmod 444 "$DST/etc/machine-id"
-if sudo test -d "$DST/var/log/journal"; then
-    sudo find "$DST/var/log/journal" -mindepth 1 -delete
-fi
-# Slaves, as in install.sh: a plain bind joins the peer group of the mount it
-# copies, and what is then mounted or unmounted inside it happens to this
-# system's own copy as well.
-for d in dev proc sys run; do
-    sudo mount --bind --make-slave "/$d" "$DST/$d"
-done
-sudo chroot "$DST" update-initramfs -u -k all
-for d in run sys proc dev; do
-    sudo umount "$DST/$d"
-done
 
 echo
 grep -v '^#' "$DST/etc/fstab" | grep .

@@ -12,13 +12,13 @@ set -euo pipefail
 #
 # Three steps:
 #   1. install.sh partitions the stick and copies the root filesystem without
-#      what exclude-stick.txt names, then purges what purge-stick.txt names.
+#      what exclude-stick.txt names, under the name "stick" and with a
+#      machine-id of its own, then purges what purge-stick.txt names.
 #   2. What stick-data.txt names on the data partition is copied into the
 #      stick's /home, /usr/local and /opt.
-#   3. The stick gets an identity of its own: the name "stick", a machine-id
-#      and SSH host keys of its own (the desktop's host keys are the whole clone
-#      family's), and DHCP instead of the desktop's static addresses, which
-#      would clash with the desktop's own on the LAN.
+#   3. The rest of an identity of its own: SSH host keys (the desktop's are
+#      the whole clone family's), and DHCP instead of the desktop's static
+#      addresses, which would clash with the desktop's own on the LAN.
 #
 # None of the account's logins go: the stick is unencrypted, and sticks get
 # lost (see exclude-stick.txt and stick-data.txt). Neither does swap: install.sh disables
@@ -157,7 +157,7 @@ trap cleanup EXIT
 ./install.sh --source "$SRC_DISK" --target "$STICK_DISK" \
              --exclude-from exclude-stick.txt --purge-from purge-stick.txt \
              --remap /data/disk1=none --remap /data/disk2=none --remap /data/disk3=none --remap /data/disk4=none \
-             --hostname "$NAME" --brand "$BRAND" \
+             --hostname "$NAME" --machine-id new --brand "$BRAND" \
              "${ARGS[@]}"
 
 RAW=$(mktemp -d /tmp/stick-data.XXXXXX)
@@ -176,7 +176,7 @@ if [ "$DRY_RUN" -eq 1 ]; then
             grep -E '^(Number of files|Total file size):'
     done
     echo
-    echo "Step 3 would give the stick a new machine-id and SSH host keys, and DHCP."
+    echo "Step 3 would give the stick SSH host keys of its own, and DHCP."
     exit 0
 fi
 
@@ -210,11 +210,11 @@ sudo "$TL/bin/x86_64-linux/tlmgr" option docfiles 0
 sudo "$TL/bin/x86_64-linux/tlmgr" option srcfiles 0
 sudo "$TL/bin/x86_64-linux/mktexlsr" "$TL/texmf-dist"
 
-# Step 3. A machine-id of its own: networkd and NetworkManager derive DHCP
-# client identities and IPv6 addresses from it, so a shared one makes the stick
-# and the desktop the same machine to the router.
+# Step 3. The machine-id is the stick's own already (--machine-id, above):
+# networkd and NetworkManager derive DHCP client identities and IPv6 addresses
+# from it, so a shared one makes the stick and the desktop the same machine to
+# the router.
 echo "==> Identity"
-systemd-id128 new | sudo tee "$DST/etc/machine-id" >/dev/null
 # SSH host keys of its own (exclude-stick.txt left out the clone family's).
 # sshd-keygen.service would make them only on a first boot, which this is not.
 sudo ssh-keygen -A -f "$DST"
