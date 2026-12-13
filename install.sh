@@ -5143,11 +5143,12 @@ Other:
                               whole MiB, since root starts where the ESP ends.
                               Rejected with --update or individual --target-*.
   --inodes-root N             Pass N to the root mkfs.ext4 as -N instead of
-                              deriving it from the partition size (~4 MiB per
-                              inode, floor 1.5M, which an explicit N skips). A
-                              k/M suffix multiplies the COUNT, not a size:
-                              1572864, 1536k and 1M are the same. Only when the
-                              root filesystem is actually formatted.
+                              deriving it from the partition size (one inode
+                              per 256 KiB, about 4M per TiB, with a floor of 1M
+                              that an explicit N skips). A k/M suffix
+                              multiplies the COUNT, not a size: 2097152, 2048k
+                              and 2M are the same. Only when the root
+                              filesystem is actually formatted.
   --target-root-label LABEL   Label the target's root filesystem LABEL instead
                               of "root" (mkfs.ext4 -L when formatting, e2label
                               under --update; the UUID is untouched). At most 16
@@ -6533,6 +6534,14 @@ if [ $UPDATE -eq 0 ]; then
             info "Root inode count pinned by --inodes-root: $TARGET_INODES"
         else
             TGT_BYTES=$(lsblk -dbno SIZE "$TGT_ROOT" 2>/dev/null) || TGT_BYTES=""
+            # The dry run of a fresh unified --target has no root partition to
+            # measure: there is none yet, or there is the one parted would
+            # replace, whose size says nothing. It will be the disk less what
+            # precedes it, to within the backup GPT.
+            if [ "$DRY_RUN" -eq 1 ] && [ $UNIFIED_TARGET -eq 1 ]; then
+                TGT_BYTES=$(lsblk -dbno SIZE "$TARGET" 2>/dev/null) || TGT_BYTES=""
+                [ -z "$TGT_BYTES" ] || TGT_BYTES=$(( TGT_BYTES - ESP_END * 1024**2 ))
+            fi
             if [ -z "$TGT_BYTES" ]; then
                 # Only a dry run may proceed without a size (the node may not
                 # exist yet); a real run must not fabricate an inode count.
