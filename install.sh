@@ -4180,6 +4180,12 @@ create_efi_entry() {
     # the lookup below cannot find them and the probe numbers are the record.
     [ "$EFI_ENTRY_FORCED" -eq 0 ] || doomed="$EFI_ENTRY_DOOMED"
     partuuid=$(lsblk -dno PARTUUID "$TGT_EFI" 2>/dev/null | xargs || true)
+    # The dry run of a fresh unified --target still finds the ESP that parted
+    # would have replaced. Its entries are the doomed ones, already counted,
+    # and a real run finds none on the partition parted made: looked up here,
+    # they were announced as deleted twice, or (unforced) as a reason to
+    # write nothing at all.
+    if [ "$DRY_RUN" -eq 1 ] && [ $UNIFIED_TARGET -eq 1 ] && [ $UPDATE -eq 0 ]; then partuuid=""; fi
     if [ -n "$partuuid" ]; then
         row=$(efi_entry_lookup "$partuuid") || row=""
         if [ -n "$row" ]; then
