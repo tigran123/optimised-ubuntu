@@ -3304,9 +3304,10 @@ purge_still_installed() {
 #   /boot/efi/boot/grub it becomes once the root is mounted. Fills
 #   ESP_MENU_ENTRIES ("<uuid><TAB><title>"), ESP_MENU_PROBED, ESP_MEMTEST --
 #   which tells "this run adds the tester" from "it is already there" -- and
-#   ESP_CUSTOM, which does the same for the custom.cfg template.
+#   ESP_CUSTOM, which does the same for the custom.cfg template, with
+#   ESP_OPTIONS set when that file assigns the per-machine $esp_options.
 probe_esp_menu() {
-    ESP_MENU_ENTRIES=(); ESP_MENU_PROBED=0; ESP_MEMTEST=0; ESP_CUSTOM=0
+    ESP_MENU_ENTRIES=(); ESP_MENU_PROBED=0; ESP_MEMTEST=0; ESP_CUSTOM=0; ESP_OPTIONS=0
     local row
     [ -b "$TGT_EFI" ] || return 0
     MOUNTS_DONE=1   # from here on cleanup() must sweep $MNT, interrupts included
@@ -3314,6 +3315,7 @@ probe_esp_menu() {
     ESP_MENU_PROBED=1
     [ ! -f "$MNT/boot/grub/memtest/$MEMTEST_IMAGE" ] || ESP_MEMTEST=1
     [ ! -e "$MNT/boot/grub/custom.cfg" ] || ESP_CUSTOM=1
+    ! grep -qE '^[^#]*set[[:space:]]+esp_options=' "$MNT/boot/grub/custom.cfg" 2>/dev/null || ESP_OPTIONS=1
     while IFS= read -r row; do
         [ -n "$row" ] && ESP_MENU_ENTRIES+=("$row")
     done < <(esp_entries "$MNT/boot/grub")
@@ -3655,21 +3657,28 @@ esp_entries() {
 #   firmware is the one exception, and the master sets gfxpayload globally
 #   there rather than here: on that path GRUB did set a mode, and asking for
 #   text mode under UEFI would hand the kernel no framebuffer at all.
+#   $esp_options is the MACHINE's share of the command line, set by custom.cfg
+#   (keyed on $esp_vendor) and expanded by GRUB at boot. /etc/default/grub
+#   cannot hold it: every --update copies the source's file over the clone's,
+#   and an option like libata.force=1.00:disable, which a machine with a dying
+#   first disk needs, would switch off the first disk of every other one.
+#   Unset, it expands to nothing.
 esp_entry_text() {
     local title=$1 cmdline=$2 kdir=$3
     cat <<EOF
 # Written by install.sh -- one file per rootfs registered on this ESP.
 # Root filesystem $NEW_UUID_ROOT on $TGT_ROOT; kernel read from $NEW_UUID_BOOT.
 # Deleting this file retires the system from the menu; nothing else refers to it.
+# \$esp_options is whatever custom.cfg sets for the machine booting it.
 menuentry "GUI $title" {
     search --no-floppy --fs-uuid --set=root $NEW_UUID_BOOT
-    linux $kdir/vmlinuz $cmdline
+    linux $kdir/vmlinuz $cmdline \$esp_options
     initrd $kdir/initrd.img
 }
 
 menuentry "TTY $title" {
     search --no-floppy --fs-uuid --set=root $NEW_UUID_BOOT
-    linux $kdir/vmlinuz $cmdline systemd.unit=multi-user.target
+    linux $kdir/vmlinuz $cmdline \$esp_options systemd.unit=multi-user.target
     initrd $kdir/initrd.img
 }
 EOF
@@ -3777,7 +3786,11 @@ esp_master_text() {
             "    }" \
             "fi"
     fi
-    printf '\n%s\n' 'if [ -f $prefix/custom.cfg ]; then source $prefix/custom.cfg; fi'
+    printf '\n'
+    printf '%s\n' \
+        '# Hand-written, sourced last. Besides a per-machine default it may set' \
+        '# $esp_options, which every entry appends to its kernel command line.' \
+        'if [ -f $prefix/custom.cfg ]; then source $prefix/custom.cfg; fi'
 }
 
 # sync_esp_memtest <grubdir> — put the memtest86+ image on the ESP, beside the
@@ -3826,9 +3839,16 @@ esp_custom_text() {
 # Read the manufacturer string of a machine with:
 #   cat /sys/class/dmi/id/sys_vendor
 #
+# The same test can give a machine kernel options of its own: every entry
+# appends \$esp_options to its command line. /etc/default/grub is no place for
+# them, since an --update copies the source's file over this one. Set it only
+# inside a manufacturer test: an option such as libata.force=1.00:disable
+# turns off the first SATA disk of whatever machine boots with it.
+#
 # if [ -n "\$esp_vendor" ]; then
 #     if regexp '^Apple' "\$esp_vendor"; then
 #         set default="GUI $title"
+#         set esp_options="libata.force=1.00:disable"
 #     elif regexp '^LENOVO' "\$esp_vendor"; then
 #         set default="GUI Laptop"
 #     fi
@@ -4531,6 +4551,8 @@ verify_install() {
         sudo grep -qF "root=UUID=$NEW_UUID_ROOT" "$espentry"
     vcheck "its entry searches the filesystem holding /boot" \
         sudo grep -qF "set=root $NEW_UUID_BOOT" "$espentry"
+    vcheck "its entry appends the per-machine \$esp_options of custom.cfg" \
+        sudo grep -qF '$esp_options' "$espentry"
     vcheck "the ESP master menu sources it" \
         sudo grep -qF "entries/$NEW_UUID_ROOT.cfg" "$espgrub/grub.cfg"
     # Only when the image is really there: an ESP that never got one is
@@ -4705,6 +4727,7 @@ ESP_MENU_ENTRIES=()
 ESP_MENU_PROBED=0
 ESP_MEMTEST=0
 ESP_CUSTOM=0
+ESP_OPTIONS=0
 MEMTEST_SRC=0
 MEMTEST_OFF=0
 MEMTEST_PROBED=0
@@ -5171,7 +5194,10 @@ Notes:
     install registers itself in entries/<root-uuid>.cfg and rebuilds the master
     over whatever entry files are present, keeping its timeout/default;
     hand-written extras go in custom.cfg, seeded as a commented template when
-    the ESP has none. Deleting an entry file retires that system. So one disk
+    the ESP has none. custom.cfg can also give a machine kernel options of its
+    own, which survive every --update: every entry appends \$esp_options, set
+    there behind a manufacturer test. Deleting an entry file retires that
+    system. So one disk
     can carry a rootfs per machine behind a single ESP:
       $0 --source /dev/sde --target-efi /dev/sde2 --keep-efi \\
          --target-bios-boot /dev/sde1 --target-root /dev/sde5 --brand Laptop
@@ -6232,6 +6258,7 @@ echo "  Menu:     GRUB title branded \"$TGT_MODEL\" ($BRAND_ORIGIN)"
 # command line it will boot: the three things a shared ESP must not be guessed at.
 summary_row "" "entry \"GUI $TGT_MODEL\" / \"TTY $TGT_MODEL\" in the ESP menu"
 summary_row "" "boots $(esp_cmdline_from "${MENU_CMDLINE_PREVIEW:-<options from /etc/default/grub, read at install time>}")"
+[ "$ESP_OPTIONS" -eq 0 ] || summary_row "" "plus the \$esp_options that the ESP's custom.cfg sets for the machine booting it"
 # The tester belongs to the disk, not this rootfs, so what happens to it depends
 # on the source AND on what the ESP already carries.
 if [ "$MEMTEST_PROBED" -eq 0 ]; then
