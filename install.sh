@@ -4203,6 +4203,10 @@ create_efi_entry() {
         return 0
     fi
     info "Registering the target ESP in this machine's NVRAM as \"$EFI_ENTRY_TITLE\"..."
+    # Written before the entries it replaces are deleted, so for a moment two
+    # can carry one label, and efibootmgr says so on stderr.
+    [ -z "${stale// /}${doomed// /}" ] || \
+        echo "    (if efibootmgr warns that an entry \"has same label\": that is the old one, deleted next)"
     # -q keeps efibootmgr from dumping the whole boot list; -c puts the new
     # entry first in BootOrder, which is the point of writing it.
     if ! run sudo efibootmgr -q -c -d "$EFI_ENTRY_DISK" -p "$EFI_ENTRY_PART" \
