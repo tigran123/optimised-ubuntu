@@ -35,7 +35,8 @@ set -euo pipefail
 #
 # The result is super itself, with its name, machine-id, addresses and keys:
 # the same machine booted from another disk. install.sh puts it first in this
-# machine's boot order (--efi-entry).
+# machine's boot order, under the name its other disks have there
+# (--efi-entry-label).
 #
 # The disks are named by /dev/disk/by-id rather than as sdX, which depends on
 # what the machine was booted from and on what else is plugged in.
@@ -44,9 +45,11 @@ NVME="nvme-SAMSUNG_MZVLW1T0HMLH-00000_S2U3NX0HA03797"   # super: p3 root, p4 dat
 SSD="ata-Crucial_CT525MX300SSD1_174819E37B50"           # the target
 DISK2="ata-TOSHIBA_THNSNJ512GCSU_253S100GT8PW"          # /data/disk2 (p1), kept as it is
 
-# The GRUB menu ("GUI Crucial 525GB SSD") and, through it, the firmware entry
-# ("Ubuntu 26 (Crucial 525GB SSD)"): the names this disk had as a clone.
+# The GRUB menu ("GUI Crucial 525GB SSD"): the name this disk had as a clone.
 BRAND="Crucial 525GB SSD"
+# The firmware entry, named like this machine's other disks ("X99 NVMe 1TB",
+# "X99 EVO 250GB") and not install.sh's "Ubuntu 26 (Crucial 525GB SSD)".
+EFI_LABEL="X99 Crucial 525GB"
 # install.sh would give a root this size 2.0M inodes, and super's merged
 # system uses 1.3M of them. This is about what the NVMe, twice the size, gets
 # by default; an inode is 256 bytes.
@@ -271,12 +274,13 @@ if [ "${#problems[@]}" -gt 0 ]; then
 fi
 
 # Step 1. /data/disk2 is the same disk here as on the NVMe system; naming it,
-# and /data/disk3, keeps install.sh from asking. --efi-entry replaces the
-# firmware entry that names the ESP about to be repartitioned, instead of
-# leaving it dead beside a new one.
+# and /data/disk3, keeps install.sh from asking. Naming the firmware
+# entry is asking for one, so the entry that names the ESP about to be
+# repartitioned is replaced instead of being left dead beside a new one.
 ./install.sh --source "$SRC_DISK" --target "$SSD_DISK" \
              --remap /data/disk2="$DATA2" --remap /data/disk3=none \
-             --inodes-root "$INODES" --brand "$BRAND" --efi-entry \
+             --inodes-root "$INODES" --brand "$BRAND" \
+             --efi-entry-label "$EFI_LABEL" \
              "${ARGS[@]}"
 
 RAW=$(mktemp -d /tmp/merged-data.XXXXXX)
