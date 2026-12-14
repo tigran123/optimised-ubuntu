@@ -265,10 +265,10 @@ run sudo wipefs -q -a "$ESP" "$ROOT"
 
 # install.sh formats the roles it is given. The fourth partition is not one of
 # them, and --remap wants a filesystem there before it will name it.
-# stripe_width=0 as in install.sh: the T7 reports its transfer limit as an
-# optimal I/O size, which mke2fs would make a stripe of 8191 blocks.
+# stride=0,stripe_width=0 as in install.sh: the T7 reports its transfer limit
+# as an optimal I/O size, which mke2fs would make a stripe of 8191 blocks.
 run sudo wipefs -q -a "$DATA"
-run sudo mkfs.ext4 -F -L data -N "$DATA_INODES" -m 0 -E lazy_itable_init=0,lazy_journal_init=0,stripe_width=0 -O sparse_super2 "$DATA"
+run sudo mkfs.ext4 -F -L data -N "$DATA_INODES" -m 0 -E lazy_itable_init=0,lazy_journal_init=0,stride=0,stripe_width=0 -O sparse_super2 "$DATA"
 
 # Step 2. Every view is released before install.sh opens the partitions itself.
 if [ "$DRY_RUN" -eq 1 ]; then

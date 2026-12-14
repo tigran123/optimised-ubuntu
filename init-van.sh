@@ -186,8 +186,10 @@ DISK3=$(made "$NVME" 2)
 
 # install.sh formats the roles it is given. The data partition is not one of
 # them, and --remap wants a filesystem there before it will name it.
+# stride=0,stripe_width=0 as in install.sh: an NVMe drive may report a minimum
+# and an optimal I/O size, which mke2fs would take for RAID geometry.
 run sudo wipefs -q -a "$DISK3"
-run sudo mkfs.ext4 -F -L data -N 2097152 -m 0 -E lazy_itable_init=0,lazy_journal_init=0 -O sparse_super2 "$DISK3"
+run sudo mkfs.ext4 -F -L data -N 2097152 -m 0 -E lazy_itable_init=0,lazy_journal_init=0,stride=0,stripe_width=0 -O sparse_super2 "$DISK3"
 
 # Sync data. Both sides on private mount points, and both released before
 # install.sh opens the data partition itself.
