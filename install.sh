@@ -6611,7 +6611,14 @@ if [ $UPDATE -eq 0 ]; then
         # A /boot holds a few dozen large files, so its inode table wants to
         # be dense (-i 32768) where the rootfs wants the opposite;
         # sparse_super2 because GRUB's own drivers must read it.
-        run sudo mkfs.ext4 -vF -L boot -i 32768 -m 0 -E lazy_itable_init=0,lazy_journal_init=0 -O sparse_super2 "$TGT_BOOT"
+        #
+        # stripe_width=0, here and for the root: mke2fs takes a stripe width
+        # from the device's optimal I/O size, and a USB bridge reports its
+        # transfer limit there (65535 sectors, a Samsung T7 and an ASM225
+        # caddy alike). The filesystem then mounts with stripe=8191 and
+        # preallocates 32 MiB at a time for small files, where it is 2 MiB on
+        # any other disk. No target of this script is an array.
+        run sudo mkfs.ext4 -vF -L boot -i 32768 -m 0 -E lazy_itable_init=0,lazy_journal_init=0,stripe_width=0 -O sparse_super2 "$TGT_BOOT"
     fi
     if [ $MIGRATE_ROOT -eq 1 ]; then
         run sudo wipefs -q -a "$TGT_ROOT"
@@ -6647,7 +6654,7 @@ if [ $UPDATE -eq 0 ]; then
         # sparse_super2 file system.
         ROOT_FEATURES=(-O sparse_super2)
         [ "$PUBLIC" -eq 0 ] || ROOT_FEATURES=()
-        run sudo mkfs.ext4 -vF -m 0 -L "$ROOT_LABEL" -N "$TARGET_INODES" -E lazy_itable_init=0,lazy_journal_init=0 ${ROOT_FEATURES[@]+"${ROOT_FEATURES[@]}"} "$TGT_ROOT"
+        run sudo mkfs.ext4 -vF -m 0 -L "$ROOT_LABEL" -N "$TARGET_INODES" -E lazy_itable_init=0,lazy_journal_init=0,stripe_width=0 ${ROOT_FEATURES[@]+"${ROOT_FEATURES[@]}"} "$TGT_ROOT"
     fi
 elif [ -n "$TGT_ROOT_LABEL" ] && [ "$TGT_ROOT_LABEL_NOW" != "$ROOT_LABEL" ]; then
     # No mkfs under --update, so this is where a kept root filesystem gets its

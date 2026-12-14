@@ -46,10 +46,12 @@ The source machine described above *does* have a separate `/boot`, and the hand-
 # Format ESP
 sudo mkfs.fat -F32 -n EFI /dev/sdb2
 
-# Format / (sparse inode table; -N scales with the partition, ~4 MiB per inode)
-sudo mkfs.ext4 -vF -m 0 -L root -N 1572864 -E lazy_itable_init=0,lazy_journal_init=0 -O sparse_super2 /dev/sdb3
+# Format / (sparse inode table; -N scales with the partition, one inode per 256 KiB)
+sudo mkfs.ext4 -vF -m 0 -L root -N 1572864 -E lazy_itable_init=0,lazy_journal_init=0,stripe_width=0 -O sparse_super2 /dev/sdb3
 
 ```
+
+`stripe_width=0` is there for disks behind a USB bridge. `mke2fs` takes a RAID stripe width from the device's optimal I/O size, and such a bridge reports its transfer limit there (65535 sectors on a Samsung T7 and on an ASMedia SATA caddy), which makes a filesystem that mounts with `stripe=8191` and preallocates 32 MiB at a time for small files. On a disk that reports nothing, which is every SATA and NVMe disk tried here, the option changes nothing. `parted` complains about the same figure (`not properly aligned for best performance: 2048s % 65535s != 0s`); that is a false alarm, the partitions being on whole MiB.
 
 `orphan_file` and `metadata_csum_seed` used to be in that `-O` list and were removed on purpose. `orphan_file` sets the *dynamic* `INCOMPAT_ORPHAN_PRESENT` superblock flag whenever the orphan file holds entries and only clears it on a clean unmount, so an unclean shutdown leaves an incompat flag set on the filesystem — recovery after power loss became measurably more destructive. Do not put them back.
 
