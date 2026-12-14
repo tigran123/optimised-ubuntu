@@ -43,7 +43,7 @@ T7="usb-Samsung_PSSD_T7_S6U9NS0R909911H-0:0"             # the target
 BRAND="Samsung T7 1TB"     # its GRUB menu: "GUI Samsung T7 1TB"
 # install.sh would give a root this size 1.9M inodes, and super's system uses
 # 1.3M of them (see init-merged.sh).
-INODES=4M
+ROOT_INODES=4M
 # The fourth partition's inodes: as many as the filesystem it copies has, the
 # Toshiba's, which uses 110 thousand of them for /Audio and /Books.
 DATA_INODES=305280
@@ -178,6 +178,10 @@ unview() {
 }
 
 cleanup() {
+    # A second Ctrl-C must not end this half way, with the mounts left behind:
+    # rsync takes the first one and exits, and release then waits for its
+    # writes to be flushed, which looks like a script that has not noticed.
+    trap '' INT TERM
     if [ -n "$KEEPALIVE" ]; then
         pkill -P "$KEEPALIVE" 2>/dev/null || true
         kill "$KEEPALIVE" 2>/dev/null || true
@@ -289,7 +293,7 @@ fi
 run ./install.sh --source "$SRC_DISK" \
                  --target-bios-boot "$BIOS" --target-efi "$ESP" --target-root "$ROOT" \
                  --remap /data/disk2="$DATA" \
-                 --inodes-root "$INODES" --brand "$BRAND" \
+                 --inodes-root "$ROOT_INODES" --brand "$BRAND" \
                  ${ARGS[@]+"${ARGS[@]}"}
 
 if [ "$DRY_RUN" -eq 0 ]; then
