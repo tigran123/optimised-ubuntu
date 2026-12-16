@@ -2,11 +2,11 @@
 set -euo pipefail
 
 # An example of install.sh in use: restore-thinkpad.sh for van, whose BIOS cannot
-# boot from NVMe. The clone that backup.sh keeps on the portable T7 (its root-x99
+# boot from NVMe. The clone that backup.sh kept on the portable T7 (its root-x99
 # slot) is synced onto the internal disks as init-van.sh laid them out -- BIOS
 # Boot, the ESP and /boot on the SATA SSD the BIOS can read, / and /data/disk3
 # on the NVMe -- and --preserve leaves van's own addresses alone.
-# The T7's data partition is mirrored afterwards, never alongside (see backup.sh).
+# The T7's data partition is mirrored afterwards, never alongside (see restore-t7.sh).
 # Run from a third system, with neither the T7 nor the internal disks in use.
 #
 # van itself has been managed by hand since 2026-12-05: its system has drifted

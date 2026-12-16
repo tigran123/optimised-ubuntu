@@ -5,8 +5,9 @@ set -euo pipefail
 # boot from NVMe. It lays out the two internal disks -- BIOS Boot, the ESP and
 # /boot on the SATA SSD the BIOS can read, / and /data/disk3 on the NVMe --
 # then mirrors the data partition of the portable T7 and installs the clone
-# that backup.sh keeps on it (its root-x99 slot). Everything on both internal
-# disks is lost. restore-van.sh keeps the result up to date afterwards.
+# that backup.sh kept on it (its root-x99 slot, gone since init-t7.sh).
+# Everything on both internal disks is lost. restore-van.sh keeps the result up
+# to date afterwards.
 # Run from a third system, with neither the T7 nor the internal disks in use.
 #
 # van itself has been managed by hand since 2026-12-05: its system has drifted
@@ -24,7 +25,7 @@ set -euo pipefail
 #
 # The data is mirrored before install.sh runs, not after as in the restores:
 # its --remap check then finds the bind sources on the new filesystem instead
-# of warning that they are missing. Still never alongside (see backup.sh).
+# of warning that they are missing. Still never alongside (see restore-t7.sh).
 #
 # The disks are named by /dev/disk/by-id rather than as sdX: the T7 is sdg or
 # sdh depending on what the machine was booted from, and the two NVMe drives

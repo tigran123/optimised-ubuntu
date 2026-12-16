@@ -27,7 +27,7 @@ set -euo pipefail
 #
 # The data is copied once install.sh has finished, from the data partition
 # mounted read-only on a private directory: never alongside, and never through
-# /data (see backup.sh). It can run from this system or from another one.
+# /data (see restore-t7.sh). It can run from this system or from another one.
 #
 # The disks are named by /dev/disk/by-id rather than as sdX, which depends on
 # what else is plugged in.

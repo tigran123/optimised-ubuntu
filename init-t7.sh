@@ -24,7 +24,7 @@ set -euo pipefail
 #   2. /data/disk2 is mirrored onto it. Before install.sh runs, where the
 #      backups mirror afterwards: its --remap check then finds /Audio and
 #      /Books there instead of warning that they are missing. Never alongside
-#      (see backup.sh).
+#      (see restore-t7.sh).
 #   3. install.sh copies the root filesystem onto the third partition and
 #      points /data/disk2 at the fourth.
 #
