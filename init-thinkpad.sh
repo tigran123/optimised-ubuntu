@@ -47,10 +47,16 @@ set -euo pipefail
 # refreshed by restore-t7.sh since nofail went in.
 #
 # It asks before erasing, and install.sh asks again before the copy, once its
-# summary shows what goes where; --yes answers both. The firmware entry is
-# install.sh's default for a fixed disk, one added when the third system runs
-# under UEFI; a T450s tries the removable path by itself and boots without it.
-# --efi-entry also deletes the entries that named the old ESP.
+# summary shows what goes where; --yes answers both.
+#
+# The machine is named T450s where a name is for people, the GRUB menu and
+# the firmware's boot menu, a ThinkPad P70 being next: its entry is
+# EFI_LABEL, like super's "X99 <disk> <size>". Naming it has install.sh
+# replace rather than add: the new entry goes first in BootOrder, and every
+# one that named the old ESP, which the new layout leaves dead, is deleted.
+# That needs the third system booted under UEFI; install.sh refuses
+# otherwise, at its summary, before writing anything. A T450s tries the
+# removable path by itself, so the disk boots either way.
 #
 # The disks are named by /dev/disk/by-id rather than as sdX: the letters
 # depend on what the machine was booted from.
@@ -60,8 +66,9 @@ SSD="ata-SSD_1TB_AA202310251T80444378"                 # the target, the whole d
 SSD2TB="ata-Fanxiang_S101_2TB_MX_00000000000040130"    # p1: swap
 CARD="mmc-SD512_0x471803fb"                            # /data/disk2 (p1)
 
-NAME=thinkpad        # its hostname
-BRAND=ThinkPad       # its GRUB menu: "GUI ThinkPad"
+NAME=thinkpad                # its hostname
+BRAND=T450s                  # its GRUB menu: "GUI T450s"
+EFI_LABEL="T450s SSD 1TB"    # its firmware boot entry
 
 # install.sh would give a root this size 3.9M inodes. The T7's has 4M, and the
 # clone should hold as many files as its source can.
@@ -365,7 +372,8 @@ fi
 INSTALL=(./install.sh --source "$T7_DISK" --target "$SSD_DISK"
          --target-swap "$SWAP" --no-swapfile
          --remap /data/disk2="$REMAP"
-         --inodes-root "$INODES" --hostname "$NAME" --brand "$BRAND")
+         --inodes-root "$INODES" --hostname "$NAME" --brand "$BRAND"
+         --efi-entry-label "$EFI_LABEL")
 [ -z "$MACHINE_ID" ] || INSTALL+=(--machine-id "$MACHINE_ID")
 INSTALL+=(${ARGS[@]+"${ARGS[@]}"})
 
