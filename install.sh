@@ -326,6 +326,28 @@ swapfile_excluded() {
     return 0
 }
 
+# swapfile_dropped <path> — true when the target gets no such swap file:
+#   --no-swapfile drops every one the transfer carries, --exclude-from (or
+#   --public) the ones its rules remove.
+swapfile_dropped() {
+    [ "$NO_SWAPFILE" -eq 0 ] || return 0
+    swapfile_excluded "$1"
+}
+
+# swapfile_rule <path> <keep|drop> — the rsync rule that keeps that swap file
+#   out of the transfer. A kept one is excluded, which also protects the
+#   target's copy from --delete until rebuild_swapfiles() replaces it. A
+#   dropped one is hidden: sender-side only, so --update's --delete removes the
+#   target's old copy, where an exclude would keep it for good unless
+#   --delete-excluded happened to be on (--update with --exclude-from).
+swapfile_rule() {
+    if [ "$2" = drop ]; then
+        printf '%s\n' "--filter=H $(rsync_pattern_escape "$1")"
+    else
+        printf '%s\n' "--exclude=$1"
+    fi
+}
+
 # probe_source_swapfiles — the swap FILES this run re-creates or drops, read
 #   BEFORE the confirmation gate through a transient read-only mount of SRC_ROOT
 #   (the same trick probe_target_brand() uses), so the summary cannot say
@@ -356,7 +378,7 @@ probe_source_swapfiles() {
                 continue
             fi
             size=$(sudo stat -c %s "$SRC$real" 2>/dev/null) || size=""
-            if swapfile_excluded "$real"; then state=drop; else state=keep; fi
+            if swapfile_dropped "$real"; then state=drop; else state=keep; fi
             SWAP_PREVIEW+=("$sf ${size:-?} $state $real")
         done < <(swapfile_entries "$SRC/etc/fstab")
     fi
@@ -386,13 +408,14 @@ probe_source_swapfiles() {
 }
 
 # scan_swapfiles — split the source's swap files into the ones to rebuild
-#   (SWAPFILES) and the ones --exclude-from removes (SWAPFILES_DROPPED: neither
-#   copied nor re-created, and their fstab entries are commented out -- an
-#   exclude file builds a deliberately swapless disk). SWAP_EXCLUDES keeps every
-#   one out of the rsync; SWAPFILE_REAL records where each is in the transfer,
-#   which is the fstab path unless a bind moved it. SWAPFILES* keep the *fstab*
-#   paths, which is what rewrite_fstab() and the checks match on.
-#   Reads caller globals (SRC, MNT, EXCLUDE_FROM).
+#   (SWAPFILES) and the ones --no-swapfile or --exclude-from removes
+#   (SWAPFILES_DROPPED: neither copied nor re-created, and their fstab entries
+#   are commented out -- a machine that swaps to a partition, or an exclude file
+#   building a deliberately swapless disk). SWAP_EXCLUDES keeps every one out
+#   of the rsync (swapfile_rule); SWAPFILE_REAL records where each is in the
+#   transfer, which is the fstab path unless a bind moved it. SWAPFILES* keep
+#   the *fstab* paths, which is what rewrite_fstab() and the checks match on.
+#   Reads caller globals (SRC, MNT, EXCLUDE_FROM, NO_SWAPFILE).
 scan_swapfiles() {
     local sf real
     local -a found=()
@@ -416,12 +439,17 @@ scan_swapfiles() {
             continue
         fi
         SWAPFILE_REAL[$sf]=$real
-        SWAP_EXCLUDES+=("--exclude=$real")
-        if swapfile_excluded "$real"; then
-            info "Swap file $sf is excluded by $EXCLUDE_FROM -- dropped (its fstab entry will be disabled)."
+        if swapfile_dropped "$real"; then
+            if [ "$NO_SWAPFILE" -eq 1 ]; then
+                info "Swap file $sf -- dropped (--no-swapfile; its fstab entry will be disabled)."
+            else
+                info "Swap file $sf is excluded by $EXCLUDE_FROM -- dropped (its fstab entry will be disabled)."
+            fi
+            SWAP_EXCLUDES+=("$(swapfile_rule "$real" drop)")
             SWAPFILES_DROPPED+=("$sf")
         else
             info "Swap file $sf will be re-created on the target (not copied)."
+            SWAP_EXCLUDES+=("$(swapfile_rule "$real" keep)")
             SWAPFILES+=("$sf")
             # Remember the size of the copy already on the target: it is the
             # fallback when the source has no swap file, and --delete-excluded
@@ -774,18 +802,18 @@ swap_excludes_from_preview() {
     local entry sf state real
     SWAP_EXCLUDES=()
     if [ "$SWAP_PROBED" -eq 0 ]; then
-        echo "[dry-run] ...and the same probe could not name the swap files, so the command below omits one --exclude= per swap file (each is re-created afterwards with fallocate + mkswap${EXCLUDE_FROM:+, or dropped if $EXCLUDE_FROM excludes it})"
+        echo "[dry-run] ...and the same probe could not name the swap files, so the command below omits one rule per swap file (each is re-created afterwards with fallocate + mkswap${EXCLUDE_FROM:+, or dropped if $EXCLUDE_FROM excludes it}$( [ "$NO_SWAPFILE" -eq 0 ] || echo ', or dropped: --no-swapfile'))"
         return 0
     fi
     for entry in ${SWAP_PREVIEW[@]+"${SWAP_PREVIEW[@]}"}; do
         read -r sf _ state real <<<"$entry"
         [ -n "$sf" ] || continue
-        # Only a swap file the rsync can see gets an --exclude=; every other
-        # state is one on a filesystem of its own, whose fourth field is a
-        # device, not a transfer path. Listed the right way round on purpose: a
-        # state added later must opt IN to being excluded.
+        # Only a swap file the rsync can see gets a rule; every other state is
+        # one on a filesystem of its own, whose fourth field is a device, not a
+        # transfer path. Listed the right way round on purpose: a state added
+        # later must opt IN to being excluded.
         case "$state" in keep|drop) ;; *) continue ;; esac
-        SWAP_EXCLUDES+=("--exclude=${real:-$sf}")
+        SWAP_EXCLUDES+=("$(swapfile_rule "${real:-$sf}" "$state")")
     done
 }
 
@@ -802,13 +830,16 @@ swap_excludes_from_preview() {
 #   /boot takes TWO rules: "- /boot/" hides it from the sender, and only the
 #   receiver-side "P /boot/" stops --delete emptying the target's /boot, since
 #   --delete-excluded demotes unqualified rules to sender-side only. With /boot
-#   inside / on both sides it simply rides along. A copy given a machine-id of
-#   its own (--machine-id) leaves the source's journal behind: journald names
-#   the directory after the ID and reads no other, so it would be dead weight
-#   that nothing ever trims. The directory itself is kept, being what makes
-#   journald log to disk. Reads PRESERVE_FILTERS, CACHE_FILTERS,
-#   PUBLIC_FILTERS, MACHINE_ID_NEW, EXCLUDE_FROM, TGT_SEP_BOOT, BOOT_PASS,
-#   SWAP_EXCLUDES.
+#   inside / on both sides it simply rides along. The live system's own
+#   directories are excluded the same way, and under --delete-excluded they too
+#   get a receiver-side "P": without it such a sync would delete the target's
+#   lost+found and whatever is under its /mnt and /media. A copy given a
+#   machine-id of its own (--machine-id) leaves the source's journal behind:
+#   journald names the directory after the ID and reads no other, so it would
+#   be dead weight that nothing ever trims. The directory itself is kept, being
+#   what makes journald log to disk. Reads PRESERVE_FILTERS, CACHE_FILTERS,
+#   PUBLIC_FILTERS, MACHINE_ID_NEW, EXCLUDE_FROM, UPDATE, TGT_SEP_BOOT,
+#   BOOT_PASS, SWAP_EXCLUDES.
 root_filters() {
     ROOT_FILTERS=(${PRESERVE_FILTERS[@]+"${PRESERVE_FILTERS[@]}"}
                   ${CACHE_FILTERS[@]+"${CACHE_FILTERS[@]}"}
@@ -818,8 +849,10 @@ root_filters() {
     if [ "$TGT_SEP_BOOT" -eq 1 ] || [ "$BOOT_PASS" -eq 1 ]; then
         ROOT_FILTERS+=(--filter='- /boot/' --filter='P /boot/')
     fi
-    ROOT_FILTERS+=(--exclude={"/dev/*","/proc/*","/sys/*","/tmp/*","/run/*","/media/*","/mnt/*","/lost+found"}
-                   ${SWAP_EXCLUDES[@]+"${SWAP_EXCLUDES[@]}"})
+    local -a live=("/dev/*" "/proc/*" "/sys/*" "/tmp/*" "/run/*" "/media/*" "/mnt/*" "/lost+found")
+    ROOT_FILTERS+=("${live[@]/#/--exclude=}")
+    if [ "$UPDATE" -eq 1 ] && [ -n "$EXCLUDE_FROM" ]; then ROOT_FILTERS+=("${live[@]/#/--filter=P }"); fi
+    ROOT_FILTERS+=(${SWAP_EXCLUDES[@]+"${SWAP_EXCLUDES[@]}"})
 }
 
 # exclude_rules_unmatchable — audit an --exclude-from file against the source's
@@ -2537,9 +2570,9 @@ report_fstab_disables() {
 }
 
 rewrite_fstab() {
-    # drop_swap: swap FILES the --exclude-from file removes from the transfer.
-    # Their entries are commented out, so a disk deliberately built without swap
-    # does not boot into a failing swapon. Space-delimited, with sentinel spaces
+    # drop_swap: swap FILES --no-swapfile or the --exclude-from file removes
+    # from the transfer. Their entries are commented out, so a disk built
+    # without them does not boot into a failing swapon. Space-delimited, with sentinel spaces
     # at both ends so the awk lookup below matches whole paths only.
     local drop_swap=" "
     if [ ${#SWAPFILES_DROPPED[@]} -gt 0 ]; then
@@ -3646,9 +3679,12 @@ grub_cmdline_options() {
 
 # esp_cmdline_from <options> — the full command line: the new root UUID, then
 #   the options. The fallback covers the pre-confirmation summary, printed
-#   before any mkfs has produced a UUID to name.
+#   before any mkfs has produced a UUID to name -- except under --update,
+#   which formats nothing: the root keeps the UUID it has now.
 esp_cmdline_from() {
-    printf 'root=UUID=%s%s' "${NEW_UUID_ROOT:-<the new root UUID>}" "${1:+ $1}"
+    local uuid=${NEW_UUID_ROOT:-}
+    [ -n "$uuid" ] || [ "$UPDATE" -eq 0 ] || uuid=${TGT_ROOT_UUID_NOW:-}
+    printf 'root=UUID=%s%s' "${uuid:-<the new root UUID>}" "${1:+ $1}"
 }
 
 # esp_cmdline <mounted-root> — both of the above, for the real write.
@@ -4756,6 +4792,9 @@ EFI_ENTRY_LABEL="${EFI_ENTRY_LABEL:-}"
 # Copy the regenerable browser caches like any other data instead of dropping
 # them (--keep-cache). See CACHE_DROP_NAMES.
 KEEP_CACHE=0
+# Give the target none of the source's swap files (--no-swapfile): dropped as
+# an --exclude-from rule drops one. See swapfile_dropped.
+NO_SWAPFILE=0
 SPARSE=0
 ASSUME_YES=0
 MNT_AUTO=0
@@ -4962,6 +5001,7 @@ while [ $# -gt 0 ]; do
         --no-target-boot)   NO_TGT_BOOT=1; shift ;;
         --target-root)      TGT_ROOT="$2"; shift 2 ;;
         --target-swap)      TGT_SWAP="$2"; shift 2 ;;
+        --no-swapfile)      NO_SWAPFILE=1; shift ;;
         --keep-efi)         KEEP_EFI=1;    shift ;;
         --efi-entry)        EFI_ENTRY=1;   shift ;;
         --no-efi-entry)     EFI_ENTRY=0;   shift ;;
@@ -5047,6 +5087,13 @@ Target:
                               two flags must say what becomes of it.
   --target-root PART          Defaults to --source-root (omit/equal = keep in place)
   --target-swap PART          Use this swap, reformatting it (mkswap)
+  --no-swapfile               Give the target none of the source's swap files:
+                              one the root filesystem carries is not re-created
+                              (it is never copied), the target's old copy is
+                              removed under --update, and its fstab entry is
+                              commented out. For a machine that swaps to a
+                              partition of its own (--target-swap). A swap file
+                              on a filesystem of its own stays --remap's affair.
   --keep-efi                  Do not format --target-efi: keep its filesystem and
                               its UUID, and only refresh GRUB and this system's
                               menu entry on it. What a shared ESP needs -- the one
@@ -6097,8 +6144,9 @@ if [ $UNIFIED_TARGET -eq 1 ]; then
 else
     busy_devs=("$TGT_EFI" "$TGT_ROOT")
     if [ -n "$TGT_BOOT" ]; then busy_devs+=("$TGT_BOOT"); fi
-    if [ "$DO_MKSWAP" -eq 1 ]; then busy_devs+=("$SWAP_DEV"); fi
 fi
+# The swap partition to mkswap may be on another disk, a whole --target's too.
+if [ "$DO_MKSWAP" -eq 1 ]; then busy_devs+=("$SWAP_DEV"); fi
 for t in "${busy_devs[@]}"; do
     # MOUNTPOINTS shows filesystem mounts and active swap ([SWAP]) alike.
     in_use=$(lsblk -no MOUNTPOINTS "$t" 2>/dev/null | grep -v '^$' | head -n 1 || true)
@@ -6257,7 +6305,11 @@ for swap_entry in "${SWAP_PREVIEW[@]}"; do
         # loud because its fstab entry may still go in Phase 4 with its carrier,
         # and a swapless boot is worth knowing about before the gate.
         offroot) echo "LEAVE     file $swap_path is on $swap_real, a filesystem of its own -- not in the transfer" ;;
-        drop)    echo "DROP      file $swap_path (excluded by $EXCLUDE_FROM; its fstab entry is disabled)" ;;
+        drop)    if [ "$NO_SWAPFILE" -eq 1 ]; then
+                     echo "DROP      file $swap_path (--no-swapfile; its fstab entry is disabled)"
+                 else
+                     echo "DROP      file $swap_path (excluded by $EXCLUDE_FROM; its fstab entry is disabled)"
+                 fi ;;
         # The carrier was resolved at the gate, so the file is this run's
         # business after all (see the fstab: block below).
         remapkeep) echo "present   file $swap_path is already on $swap_real ($swap_size; nothing to do)" ;;
@@ -6684,11 +6736,20 @@ if [ "$DRY_RUN" -eq 0 ]; then
     else                              NEW_UUID_BOOT="$OLD_UUID_BOOT"; fi
     if [ -n "$SWAP_DEV" ]; then NEW_UUID_SWAP=$(blkid_uuid "$SWAP_DEV"); fi
 else
+    # A placeholder only for what a real run formats. --update formats neither
+    # root nor /boot, so they keep the UUIDs they have, and the preview must
+    # name those: a placeholder there has the menu preview retire the very
+    # entry this run rewrites in place.
     if [ $FORMAT_EFI   -eq 1 ]; then NEW_UUID_EFI="dry-run-new-efi";   else NEW_UUID_EFI="$OLD_UUID_EFI";   fi
-    if [ $MIGRATE_ROOT -eq 1 ]; then NEW_UUID_ROOT="dry-run-new-root"; else NEW_UUID_ROOT="$OLD_UUID_ROOT"; fi
+    if [ $MIGRATE_ROOT -eq 0 ]; then NEW_UUID_ROOT="$OLD_UUID_ROOT"
+    elif [ $UPDATE -eq 1 ];     then NEW_UUID_ROOT=${TGT_ROOT_UUID_NOW:-dry-run-new-root}
+    else                             NEW_UUID_ROOT="dry-run-new-root"; fi
     if [ $TGT_SEP_BOOT -eq 0 ];  then NEW_UUID_BOOT="$NEW_UUID_ROOT"
-    elif [ $MIGRATE_BOOT -eq 1 ]; then NEW_UUID_BOOT="dry-run-new-boot"
-    else                              NEW_UUID_BOOT="$OLD_UUID_BOOT"; fi
+    elif [ $MIGRATE_BOOT -eq 0 ]; then NEW_UUID_BOOT="$OLD_UUID_BOOT"
+    elif [ $UPDATE -eq 1 ];      then
+        NEW_UUID_BOOT=$(sudo blkid -c /dev/null -s UUID -o value "$TGT_BOOT" 2>/dev/null || true)
+        NEW_UUID_BOOT=${NEW_UUID_BOOT:-dry-run-new-boot}
+    else                              NEW_UUID_BOOT="dry-run-new-boot"; fi
     if [ -n "$SWAP_DEV" ]; then NEW_UUID_SWAP="dry-run-new-swap"; fi
 fi
 
@@ -6827,10 +6888,13 @@ if [ $BOOT_PASS -eq 1 ]; then
     # The source side is a mount of its own /boot partition (made above), or --
     # when the source keeps /boot inside / -- already a directory under $SRC.
     echo "Rsyncing /boot..."
-    # /boot/efi is the target's mounted ESP, which the EFI pass below owns: keep
-    # this transfer out of it, and out of --delete's reach, since $MNT/boot may
-    # be an ordinary directory rather than a mount point that -x would shield.
+    # /boot/efi is the target's mounted ESP, which Phase 5 writes: keep this
+    # transfer out of it, and out of --delete's reach, since $MNT/boot may be an
+    # ordinary directory rather than a mount point that -x would shield. A
+    # /boot partition's lost+found is its own: a source keeping /boot inside /
+    # has none, and --delete would remove the target's.
     run sudo rsync "${RSYNC_OPTS[@]}" "${EXCLUDE_ARGS[@]}" --filter='- /efi/' --filter='P /efi/' \
+        --filter='- /lost+found' --filter='P /lost+found' \
         "$SRC/boot/" "$MNT/boot/"
 fi
 # No EFI pass: the ESP is not copied. Everything on it is written by Phase 5 and
