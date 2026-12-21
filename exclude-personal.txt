@@ -1,4 +1,5 @@
 /var/swap
+/swapfile
 /Books/
 /Audio/
 /opt/pbchess/
@@ -35,6 +36,47 @@
 /usr/local/bin/MathKernel
 /usr/local/bin/mathematica
 /usr/local/bin/Mathematica
+# /usr/local is in the root filesystem since super's merge (2026-12-14), no
+# longer bound in from the data partition, so its contents now reach the
+# image. KOReader and ScanTailor stay. Wolfram, Telegram, Obsidian, Maxima
+# with SBCL, VirtualBox's Python API (VirtualBox is purged) and the author's
+# own scripts do not. The generated MIME database and mimeinfo.cache stay
+# whole: types with no application are harmless, and a cache with entries
+# torn out would no longer match its sources.
+/usr/local/share/Wolfram/
+/usr/local/share/applications/com.wolfram.Wolfram.15.0.desktop
+/usr/local/share/applications/defaults.list
+/usr/local/share/icons/hicolor/*/*/*wolfram*
+/usr/local/bin/WolframNB
+/usr/local/bin/wolframnb
+/usr/local/bin/wolframscript
+/usr/local/bin/Telegram
+/usr/local/bin/Updater
+/usr/local/bin/obsidian
+/usr/local/bin/maxima
+/usr/local/bin/rmaxima
+/usr/local/bin/xmaxima
+/usr/local/bin/sbcl
+/usr/local/lib/maxima/
+/usr/local/lib/sbcl/
+/usr/local/share/maxima/
+/usr/local/share/applications/Xmaxima.desktop
+/usr/local/share/icons/xmaxima.svg
+/usr/local/share/icons/xmaxima.png
+/usr/local/share/icons/text-x-maxima-out.svg
+/usr/local/share/icons/text-x-maximasession.svg
+/usr/local/share/metainfo/net.sourceforge.maxima.xmaxima.appdata.xml
+/usr/local/share/info/*
+/usr/local/share/man/man1/maxima.1
+/usr/local/share/man/*/man1/maxima.1
+/usr/local/share/bash-completion/completions/*maxima
+/usr/local/share/man/man1/sbcl.1
+/usr/local/share/doc/sbcl/
+/usr/local/share/emacs/site-lisp/*
+/usr/local/lib/python3.14/dist-packages/vboxapi/
+/usr/local/lib/python3.14/dist-packages/vboxapi-1.egg-info/
+/usr/local/bin/defrag.sh
+/usr/local/bin/sparse_mapper.py
 /home/tigran/.nvm/
 /home/tigran/.nv/
 /home/tigran/.stellarium/
