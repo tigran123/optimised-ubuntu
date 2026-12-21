@@ -42,8 +42,9 @@ set -euo pipefail
 # install.sh as --machine-id, which writes it before building the initramfs.
 # A --machine-id on the command line wins. A machine-id is confidential, so
 # none is written in this file. With no system of the iMac's on the Acer, the
-# rest comes from super, but for the netplan: lan0 gets the iMac's address in
-# super's own form (60-lan.yaml), and Wi-Fi starts with no network.
+# rest comes from super, but for the netplan: lan0 and fast0 get the iMac's
+# addresses in super's own form (60-lan.yaml, 50-fast.yaml), and Wi-Fi starts
+# with no network.
 #
 # Super's root must carry what only the iMac uses: broadcom-sta-dkms, for its
 # BCM4360 Wi-Fi, with the wl module built for the newest kernel; /etc/
@@ -88,12 +89,22 @@ SAVED=/var/tmp/init-imac-state
 # The iMac's wired address. Its own netplan has it, which is how the netplan is
 # told from super's; written afresh only when there is no netplan of its own.
 LAN_ADDRESS=192.168.1.22/24
+# Its 2.5G address, ending like the LAN one as every host's does (imacf: the
+# Ugreen USB adapter, which 10-fast.link names fast0). Written with lan0's;
+# not looked for in the iMac's own netplan, which may predate the adapter.
+FAST_ADDRESS=192.168.2.22/24
 
 # The iMac's own kernel options. libata.force=1.00:disable switches off the
 # internal HDD, which is dying: reading it stalled every boot by 90 seconds.
 # On any other machine it would switch off the first SATA disk, hence the
 # Apple test around it. nouveau.config=NvClkMode=0x0a reclocks the GK107M.
-IMAC_OPTIONS="libata.force=1.00:disable nouveau.config=NvClkMode=0x0a"
+# sdhci.debug_quirks2=4 (SDHCI_QUIRK2_NO_1_8_V) keeps the SD slot, a BCM57765
+# reader on PCIe, out of UHS: at SDR104 its first read hangs and the card is
+# never read (two cards, 2026-12-21), at high speed it reads, 25 MB/s at most.
+# Writes still hang (a multi-block write, the same day), so a card in that
+# slot is for reading. It replaces a reader's own quirks2 rather than adding
+# to them, so it is no option for any other machine either.
+IMAC_OPTIONS="libata.force=1.00:disable nouveau.config=NvClkMode=0x0a sdhci.debug_quirks2=4"
 # Quirks for the Ugreen ASM1153 caddy (174c:1153), the Acer's first:
 # usb-storage instead of UAS (u), and no link power management (k). Without
 # them it lost the disk on the iMac 2 to 4 minutes into its second boot
@@ -220,6 +231,25 @@ network:
       routes:
       - to: "default"
         via: "192.168.1.1"
+      networkmanager:
+        passthrough:
+          ipv6.method: "disabled"
+EOF
+}
+
+# The same for fast0: jumbo frames, and no route (the default is lan0's).
+fast_yaml() {
+    cat <<EOF
+network:
+  version: 2
+  renderer: NetworkManager
+  ethernets:
+    fast0:
+      addresses:
+      - "$FAST_ADDRESS"
+      dhcp4: false
+      dhcp6: false
+      mtu: 9000
       networkmanager:
         passthrough:
           ipv6.method: "disabled"
@@ -440,7 +470,7 @@ fi
 if [ "$OWN_NETPLAN" -eq 1 ]; then
     STATE_NOTE="The iMac's own, $FROM, in place of super's: ${CARRY[*]}"
 else
-    STATE_NOTE="No netplan of the iMac's own: super's goes, and 60-lan.yaml gives lan0 $LAN_ADDRESS; no Wi-Fi network"
+    STATE_NOTE="No netplan of the iMac's own: super's goes, 60-lan.yaml gives lan0 $LAN_ADDRESS and 50-fast.yaml fast0 $FAST_ADDRESS; no Wi-Fi network"
     [ ${#CARRY[@]} -eq 0 ] || STATE_NOTE+=". The rest is the iMac's own, $FROM: ${CARRY[*]}"
 fi
 
@@ -591,8 +621,9 @@ if [ "$OWN_NETPLAN" -eq 0 ]; then
     # Ubuntu's own file, which hands every device to NetworkManager, stays.
     sudo find "$OWN/etc/netplan" -mindepth 1 ! -name 01-network-manager-all.yaml -delete
     lan_yaml | sudo tee "$OWN/etc/netplan/60-lan.yaml" >/dev/null
-    sudo chmod 600 "$OWN/etc/netplan/60-lan.yaml"
-    echo "==> /etc/netplan: lan0 on $LAN_ADDRESS, and no Wi-Fi network yet"
+    fast_yaml | sudo tee "$OWN/etc/netplan/50-fast.yaml" >/dev/null
+    sudo chmod 600 "$OWN/etc/netplan/60-lan.yaml" "$OWN/etc/netplan/50-fast.yaml"
+    echo "==> /etc/netplan: lan0 on $LAN_ADDRESS, fast0 on $FAST_ADDRESS, and no Wi-Fi network yet"
 fi
 if [ "$(cat "$OWN/etc/machine-id")" = "$SRC_ID" ]; then
     echo "==> machine-id: super's (named on the command line)"
