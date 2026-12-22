@@ -1049,6 +1049,32 @@ PUBLIC_STATE_RULES=(
     '- /var/lib/upower/*'
 )
 
+# PUBLIC_MACHINE_FILES — the files a package or daemon made for the SOURCE
+#   machine alone: private keys and logins, unique IDs, and state naming its
+#   disks and monitors by serial number. No package owns any of them, so a fresh
+#   Ubuntu starts without them and each is made again when it is missed -- the
+#   default certificate and the BrlAPI key at the first boot (see
+#   BRLAPI_KEY_UNIT). One path each, with a glob in its last component only:
+#   public_filters_static() makes the rules and verify_public() the check from
+#   this one list, so neither can fall behind the other. The certificate's hash
+#   link is named after its subject, so probe_public() finds it by its target.
+PUBLIC_MACHINE_FILES=(
+    '/etc/ssl/private/*'
+    '/etc/ssl/certs/ssl-cert-snakeoil.pem'
+    '/etc/brlapi.key'
+    '/var/lib/fwupd/pki/*'
+    '/var/lib/gnome-remote-desktop/*'
+    '/etc/nvme/hostid'
+    '/etc/nvme/hostnqn'
+    '/var/lib/whoopsie/whoopsie-id'
+    '/var/lib/smartmontools/attrlog.*'
+    '/var/lib/smartmontools/smartd.*'
+    '/var/lib/colord/*.db'
+    '/var/lib/chrony/*'
+    '/var/lib/fwupd/pending.db'
+    '/var/lib/PackageKit/transactions.db'
+)
+
 # public_field <row> <n> — the nth field of a tab-separated PUBLIC_USERS row
 #   ("name uid gid home"). Tabs, because a home directory may contain spaces.
 public_field() { printf '%s\n' "$1" | cut -f "$2"; }
@@ -1074,6 +1100,7 @@ public_filters_static() {
     local rule
     PUBLIC_FILTERS=()
     for rule in "${PUBLIC_STATE_RULES[@]}"; do PUBLIC_FILTERS+=(--filter="$rule"); done
+    for rule in "${PUBLIC_MACHINE_FILES[@]}"; do PUBLIC_FILTERS+=(--filter="- $rule"); done
 }
 
 # probe_public — what --public needs to know about the SOURCE, read through the
@@ -1179,6 +1206,11 @@ probe_public() {
             PUBLIC_NETPLAN+=("${f#"$SRC"}")
         fi
     done
+
+    # The hash link to the default certificate (PUBLIC_MACHINE_FILES).
+    while IFS= read -r link; do
+        rules+=("- $(rsync_pattern_escape "${link#"$SRC"}")")
+    done < <(find "$SRC/etc/ssl/certs" -maxdepth 1 -type l -lname '*ssl-cert-snakeoil.pem' 2>/dev/null)
 
     # The owner names the machine at first boot, so a 127.0.1.1 line written now
     # would go stale at once and the image carries none. The name resolves
@@ -1650,7 +1682,8 @@ report_public() {
         summary_row "" "  $row -> ${row##*/}.backup (names this machine's interfaces)"
     done
     summary_row "" "not copied: logs, crash dumps, saved networks, Bluetooth pairings, fingerprints, machine-info,"
-    summary_row "" "  cron tables, mail, /root (bar .bashrc/.profile), /var/backups, /var/tmp, greeter state"
+    summary_row "" "  cron tables, mail, /root (bar .bashrc/.profile), /var/backups, /var/tmp, greeter state,"
+    summary_row "" "  this machine's private keys, unique IDs, and disk and monitor records (serial numbers)"
     if [ ${#PUBLIC_MENTIONS[@]} -gt 0 ]; then
         summary_row "" "WARNING: ${#PUBLIC_MENTIONS[@]} file(s) in /etc, /var/lib or /var/spool still name a removed account (copied as they are):"
         for row in "${PUBLIC_MENTIONS[@]}"; do summary_row "" "  $row"; done
@@ -1686,8 +1719,9 @@ hosts_stock() {
 #   *.yaml.backup, GNOME Initial Setup run once rather than twice (see
 #   GIS_FIRST_LOGIN_DROPIN), nouveau for a card the source's NVIDIA driver
 #   cannot drive (NVIDIA_FALLBACK_CONF), no initramfs rebuild under the setup
-#   wizard (SETUP_INITRAMFS_UNIT), and the root grown to fill its disk at
-#   first boot (GROW_ROOT_UNIT). A name of its own also takes PRETTY_HOSTNAME
+#   wizard (SETUP_INITRAMFS_UNIT), new keys at the first boot in place of the
+#   source's (BRLAPI_KEY_UNIT, SSL_CERT_DROPIN), and the root grown to fill its
+#   disk then (GROW_ROOT_UNIT). A name of its own also takes PRETTY_HOSTNAME
 #   out of /etc/machine-info, which GNOME would otherwise go on showing as the
 #   device name. --machine-id is written here as well, and here rather than
 #   by a wrapper once the run is over: Phase 5 builds the initramfs, dracut
@@ -1696,7 +1730,7 @@ hosts_stock() {
 #   start of every boot, the kernel's first messages included, stays in /run
 #   and never reaches the journal on disk. Reads MNT, HOSTNAME_NEW,
 #   MACHINE_ID_NEW, PUBLIC, PUBLIC_NETPLAN, PUBLIC_NVIDIA, PUBLIC_GROW,
-#   PUBLIC_UID_MIN/_MAX; sets SETUP_INITRAMFS_DONE.
+#   PUBLIC_UID_MIN/_MAX; sets SETUP_INITRAMFS_DONE and BRLAPI_KEY_DONE.
 write_identity() {
     local f text
     if [ -n "$HOSTNAME_NEW" ]; then
@@ -1772,6 +1806,21 @@ write_identity() {
         sudo ln -sfn "$SETUP_INITRAMFS_UNIT" "$MNT/etc/systemd/system/multi-user.target.wants/${SETUP_INITRAMFS_UNIT##*/}"
         SETUP_INITRAMFS_DONE=1
     fi
+    if sudo test -x "$MNT/usr/bin/brltty"; then
+        info "First boot: a BrlAPI key of its own (${BRLAPI_KEY_UNIT#/})."
+        printf '%s\n' "$BRLAPI_KEY_TEXT" | sudo tee "$MNT$BRLAPI_KEY_UNIT" >/dev/null
+        sudo chmod 644 "$MNT$BRLAPI_KEY_UNIT"
+        sudo mkdir -p "$MNT/etc/systemd/system/sysinit.target.wants"
+        sudo ln -sfn "$BRLAPI_KEY_UNIT" "$MNT/etc/systemd/system/sysinit.target.wants/${BRLAPI_KEY_UNIT##*/}"
+        BRLAPI_KEY_DONE=1
+    fi
+    if sudo test -e "$MNT$SSL_CERT_UNIT"; then
+        info "First boot: a default SSL certificate of its own (${SSL_CERT_UNIT##*/}, before the login screen)."
+        sudo mkdir -p "$MNT${SSL_CERT_DROPIN%/*}" "$MNT/etc/systemd/system/multi-user.target.wants"
+        printf '%s\n' "$SSL_CERT_TEXT" | sudo tee "$MNT$SSL_CERT_DROPIN" >/dev/null
+        sudo chmod 644 "$MNT$SSL_CERT_DROPIN"
+        sudo ln -sfn "$SSL_CERT_UNIT" "$MNT/etc/systemd/system/multi-user.target.wants/${SSL_CERT_UNIT##*/}"
+    fi
     [ "$PUBLIC_GROW" = 1 ] || return 0
     info "First boot: the root grows to fill its disk (${GROW_ROOT_UNIT#/})."
     printf '%s\n' "$GROW_ROOT_TEXT" | sudo tee "$MNT$GROW_ROOT_UNIT" >/dev/null
@@ -1833,6 +1882,53 @@ ExecStart=/bin/sh -c 'p=$$(findmnt -nvo SOURCE /) && d=$$(lsblk -no PKNAME "$$p"
 
 [Install]
 WantedBy=sysinit.target
+EOF
+)
+
+# BRLAPI_KEY_UNIT — the key brltty's clients authenticate with is made by its
+#   package's postinst and by nothing else, so an image that leaves the source's
+#   out (PUBLIC_MACHINE_FILES) needs this: 32 hex digits, 0640, exactly as the
+#   postinst writes it. Early, because brltty itself starts before sysinit.
+#   Whenever the key is missing rather than on the first boot only, which costs
+#   nothing and survives a first boot cut short, but never without brltty.
+BRLAPI_KEY_UNIT=/etc/systemd/system/brlapi-key.service
+BRLAPI_KEY_TEXT=$(cat <<'EOF'
+# Written by install.sh --public: the image carries no BrlAPI key, so that no
+# two machines share one. This makes one, as the brltty package does.
+[Unit]
+Description=Make the BrlAPI key of this machine
+Documentation=man:brltty(1)
+ConditionPathExists=!/etc/brlapi.key
+ConditionFileIsExecutable=/usr/bin/brltty
+DefaultDependencies=no
+After=systemd-remount-fs.service
+Before=brltty.service brltty-udev.service sysinit.target shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+UMask=0027
+ExecStart=/bin/sh -c 'mcookie >/etc/brlapi.key.new && mv /etc/brlapi.key.new /etc/brlapi.key'
+
+[Install]
+WantedBy=sysinit.target
+EOF
+)
+
+# SSL_CERT_UNIT — the default ("snakeoil") certificate, by contrast, the ssl-cert
+#   package makes again by itself: its own service runs on any boot without the
+#   key. It only has to be enabled, and to be done before the login screen.
+#   make-ssl-cert holds the debconf database, and so does the
+#   dpkg-reconfigure behind the setup wizard's keyboard page; on a slow card
+#   the two could meet, and the second one fails.
+SSL_CERT_UNIT=/usr/lib/systemd/system/ssl-cert.service
+SSL_CERT_DROPIN=/etc/systemd/system/ssl-cert.service.d/before-setup.conf
+SSL_CERT_TEXT=$(cat <<'EOF'
+# Written by install.sh --public: make this machine's default certificate before
+# the setup wizard can want the debconf database, which only one can hold.
+[Unit]
+Before=display-manager.service
 EOF
 )
 
@@ -4402,10 +4498,27 @@ EOF
 #   copies shadow keeps of them; nothing owned by a uid or gid nobody will own
 #   -- the backstop for a live source that changed after the gate's scan, by
 #   the same public_owner_test; no home, no /root beyond its two dotfiles, no
-#   machine identity, no unit running as anyone removed, and no live mount but
-#   the target's own. Reads MNT, the PUBLIC_* tables and the NEW_UUID_* set.
+#   machine identity, none of PUBLIC_MACHINE_FILES, no unit running as anyone
+#   removed, and no live mount but the target's own. Reads MNT, the PUBLIC_* tables and the NEW_UUID_* set.
 verify_public() {
     local row name db stray
+    # Whatever is left of PUBLIC_MACHINE_FILES, and the certificate's hash link.
+    machine_files_left() {
+        local p
+        for p in "${PUBLIC_MACHINE_FILES[@]}"; do
+            sudo find "$MNT${p%/*}" -mindepth 1 -maxdepth 1 -name "${p##*/}" -printf "${p%/*}/%f\n" 2>/dev/null
+        done
+        sudo find "$MNT/etc/ssl/certs" -maxdepth 1 -type l -lname '*ssl-cert-snakeoil.pem' \
+            -printf '/etc/ssl/certs/%f\n' 2>/dev/null
+    }
+    brlapi_key_enabled() {
+        sudo test -s "$MNT$BRLAPI_KEY_UNIT" &&
+            sudo test -L "$MNT/etc/systemd/system/sysinit.target.wants/${BRLAPI_KEY_UNIT##*/}"
+    }
+    ssl_cert_enabled() {
+        sudo test -s "$MNT$SSL_CERT_DROPIN" &&
+            sudo test -L "$MNT/etc/systemd/system/multi-user.target.wants/${SSL_CERT_UNIT##*/}"
+    }
     no_human() {
         sudo awk -F: -v lo="$PUBLIC_UID_MIN" -v hi="$PUBLIC_UID_MAX" \
             '$3 ~ /^[0-9]+$/ && $3 + 0 >= lo && $3 + 0 <= hi { f = 1 } END { exit f }' "$1"
@@ -4491,6 +4604,14 @@ verify_public() {
         sudo grep -qxF uninitialized "$MNT/etc/machine-id"
     vcheck "no SSH host key (the first boot makes them)" no_host_keys
     vcheck "no /etc/machine-info (its pretty hostname would name this machine)" sudo test ! -e "$MNT/etc/machine-info"
+    stray=$(machine_files_left | head -n 3 | paste -sd' ' -) || true
+    vcheck "no private key, unique ID or hardware record of the source machine's${stray:+ ($stray ...)}" test -z "$stray"
+    if [ "$BRLAPI_KEY_DONE" = 1 ]; then
+        vcheck "the first boot makes a BrlAPI key ($BRLAPI_KEY_UNIT, enabled)" brlapi_key_enabled
+    fi
+    if sudo test -e "$MNT$SSL_CERT_UNIT"; then
+        vcheck "the first boot makes a default SSL certificate (${SSL_CERT_UNIT##*/}, enabled)" ssl_cert_enabled
+    fi
     vcheck "GNOME Initial Setup runs once ($GIS_FIRST_LOGIN_DROPIN)" sudo test -s "$MNT$GIS_FIRST_LOGIN_DROPIN"
     if [ "$SETUP_INITRAMFS_DONE" = 1 ]; then
         vcheck "the setup wizard rebuilds no initramfs ($SETUP_INITRAMFS_UNIT enabled, $SETUP_INITRAMFS_LINK a link into /run)" setup_initramfs_ok
@@ -4946,6 +5067,7 @@ PUBLIC_FILTERS=()
 PUBLIC_WHO=""                 # "name|uid|group..." -- a regex of who is removed
 PUBLIC_RESOLVER=""            # what answers for the hostname without /etc/hosts, if anything
 PUBLIC_GROW=""                # 1 = the root grows at first boot; 0 = the source cannot; "" = not read
+BRLAPI_KEY_DONE=0             # 1 = write_identity() wrote BRLAPI_KEY_UNIT and its link
 SETUP_INITRAMFS_DONE=0        # 1 = write_identity() wrote SETUP_INITRAMFS_UNIT and its link
 PUBLIC_NVIDIA=""              # 1 = the source has the proprietary NVIDIA module; 0 = it has none; "" = not read
 # The hostname this run stamps on the target: --hostname, else "ubuntu" under
@@ -6936,6 +7058,7 @@ if [ "$DRY_RUN" -eq 1 ]; then
         echo "[dry-run] would write hostname \"$HOSTNAME_NEW\", Ubuntu's stock /etc/hosts (no 127.0.1.1 line) and machine-id \"uninitialized\""
         echo "[dry-run] would write $GIS_FIRST_LOGIN_DROPIN (GNOME Initial Setup once, at the login screen)"
         echo "[dry-run] would write and enable $SETUP_INITRAMFS_UNIT, and link $SETUP_INITRAMFS_LINK into /run (no initramfs rebuild while the setup wizard runs)"
+        echo "[dry-run] would write and enable $BRLAPI_KEY_UNIT if the target has brltty, and have ${SSL_CERT_UNIT##*/} run before the login screen if it has ssl-cert (new keys at first boot)"
         case "$PUBLIC_GROW" in
             1) echo "[dry-run] would write and enable $GROW_ROOT_UNIT (the root grows to fill its disk at first boot)" ;;
             0) echo "[dry-run] would NOT write $GROW_ROOT_UNIT: the source has no growpart or systemd-growfs-root" ;;
