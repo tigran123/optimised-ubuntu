@@ -30,6 +30,10 @@ pandoc*
 # warning that it will not work: purged, it is gone whole.
 wolframscript
 
+# The iMac's Wi-Fi driver (wl). Its package blacklists b43, brcmsmac, bcma, ssb
+# and b44, so whoever has a card those drive would lose the network it has.
+broadcom-sta-dkms
+
 # Every kernel but the newest: its image, modules, tools, headers and the
 # NVIDIA objects built for it (0.5 GiB for one old version).
 @old-kernels
