@@ -417,7 +417,8 @@ probe_source_swapfiles() {
 #   the *fstab* paths, which is what rewrite_fstab() and the checks match on.
 #   Reads caller globals (SRC, MNT, EXCLUDE_FROM, NO_SWAPFILE).
 scan_swapfiles() {
-    local sf real
+    local sf real gone=disabled
+    if [ "$PUBLIC" -eq 1 ]; then gone=removed; fi
     local -a found=()
     SWAPFILES=(); SWAPFILES_DROPPED=(); SWAP_EXCLUDES=(); SWAPFILE_TGT_SIZE=()
     SWAPFILE_REAL=()
@@ -441,9 +442,9 @@ scan_swapfiles() {
         SWAPFILE_REAL[$sf]=$real
         if swapfile_dropped "$real"; then
             if [ "$NO_SWAPFILE" -eq 1 ]; then
-                info "Swap file $sf -- dropped (--no-swapfile; its fstab entry will be disabled)."
+                info "Swap file $sf -- dropped (--no-swapfile; its fstab entry will be $gone)."
             else
-                info "Swap file $sf is excluded by $EXCLUDE_FROM -- dropped (its fstab entry will be disabled)."
+                info "Swap file $sf is excluded by $EXCLUDE_FROM -- dropped (its fstab entry will be $gone)."
             fi
             SWAP_EXCLUDES+=("$(swapfile_rule "$real" drop)")
             SWAPFILES_DROPPED+=("$sf")
@@ -560,6 +561,16 @@ fstab_disabled() {
     sudo awk -v p="$1" '
         $1 == "#" && $2 == "[PORTABLE-SYNC-DISABLED]" && $3 == p { found = 1 }
         END { exit !found }' "$2"
+}
+
+# fstab_removed <path> <fstab> — true when no line has <path> as its device any
+#   more, live or commented out: what --public does instead of disabling.
+fstab_removed() {
+    sudo awk -v p="$1" '
+        { while (sub(/^[[:space:]]*#[[:space:]]*/, "") ||
+                 sub(/^\[PORTABLE-SYNC-DISABLED\][[:space:]]+/, "")) { } }
+        $1 == p { found = 1 }
+        END { exit found }' "$2"
 }
 
 # fstab_mounts_from <mount point> <spec> <fstab> — true when a LIVE entry mounts
@@ -4680,8 +4691,13 @@ verify_install() {
     for sf in "${SWAPFILES_DROPPED[@]}"; do
         vcheck "dropped swap file $sf is absent from the target" \
             sudo test ! -e "$MNT${SWAPFILE_REAL[$sf]:-$sf}"
-        vcheck "dropped swap file $sf is disabled in fstab" \
-            fstab_disabled "$sf" "$MNT/etc/fstab"
+        if [ "$PUBLIC" -eq 1 ]; then
+            vcheck "dropped swap file $sf is removed from fstab" \
+                fstab_removed "$sf" "$MNT/etc/fstab"
+        else
+            vcheck "dropped swap file $sf is disabled in fstab" \
+                fstab_disabled "$sf" "$MNT/etc/fstab"
+        fi
     done
 
     # Dropped by hiding, not excluding, so --update's --delete takes the stale
@@ -6288,6 +6304,8 @@ role_row "/ (root):" "$MIGRATE_ROOT" "$SRC_ROOT" "$TGT_ROOT"
 # inherited from the source's fstab are independent, so both can appear. Only
 # the first row carries the label.
 swap_shown=0
+swap_gone=disabled
+if [ "$PUBLIC" -eq 1 ]; then swap_gone=removed; fi
 swap_label() {
     if [ "$swap_shown" -eq 0 ]; then swap_shown=1; printf '  %-10s' "swap:"
     else printf '  %-10s' ""; fi
@@ -6306,9 +6324,9 @@ for swap_entry in "${SWAP_PREVIEW[@]}"; do
         # and a swapless boot is worth knowing about before the gate.
         offroot) echo "LEAVE     file $swap_path is on $swap_real, a filesystem of its own -- not in the transfer" ;;
         drop)    if [ "$NO_SWAPFILE" -eq 1 ]; then
-                     echo "DROP      file $swap_path (--no-swapfile; its fstab entry is disabled)"
+                     echo "DROP      file $swap_path (--no-swapfile; its fstab entry is $swap_gone)"
                  else
-                     echo "DROP      file $swap_path (excluded by $EXCLUDE_FROM; its fstab entry is disabled)"
+                     echo "DROP      file $swap_path (excluded by $EXCLUDE_FROM; its fstab entry is $swap_gone)"
                  fi ;;
         # The carrier was resolved at the gate, so the file is this run's
         # business after all (see the fstab: block below).
