@@ -28,11 +28,11 @@ set -euo pipefail
 #
 # The clone is made thinkpad's own, and restore-thinkpad.sh then keeps it so:
 #   - its name and its menu brand, given to install.sh here;
-#   - its network and Bluetooth state (STATE): taken from the system the SSD
-#     holds now, when that one is thinkpad, before it is erased, and put in
-#     place of the workstation's. Without it the workstation's addresses in
-#     the netplan become thinkpad's instead (ADDRESSES), and Wi-Fi and
-#     Bluetooth start empty;
+#   - its network and Bluetooth state and its screen brightness (STATE): taken
+#     from the system the SSD holds now, when that one is thinkpad, before it
+#     is erased, and put in place of the workstation's. Without it the
+#     workstation's addresses in the netplan become thinkpad's instead
+#     (ADDRESSES), and Wi-Fi and Bluetooth start empty;
 #   - its machine-id: the one that system has, when it is its own and not the
 #     source's, licences hanging on it; else a new one. Either reaches
 #     install.sh as --machine-id, which writes it before building the
@@ -75,7 +75,8 @@ EFI_LABEL="T450s SSD 1TB"    # its firmware boot entry
 INODES=4M
 
 # What makes thinkpad thinkpad, and restore-thinkpad.sh preserves.
-STATE=(/etc/netplan /etc/NetworkManager/system-connections /var/lib/NetworkManager /var/lib/bluetooth)
+STATE=(/etc/netplan /etc/NetworkManager/system-connections /var/lib/NetworkManager
+       /var/lib/bluetooth /var/lib/systemd/backlight)
 
 # The workstation's addresses in the netplan the clone brings, each with
 # thinkpad's to put in its place, for when there is no netplan of its own.

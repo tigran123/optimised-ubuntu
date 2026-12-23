@@ -6,10 +6,13 @@ set -euo pipefail
 # the ThinkPad T450s as init-thinkpad.sh laid it out -- BIOS Boot, the ESP and
 # one root filesystem, with /home, /usr/local and /opt inside it, on the 1TB
 # SSD -- and --preserve keeps what init-thinkpad.sh made thinkpad's own: its
-# network and Bluetooth state, its machine-id and its log (which also keeps
-# the workstation's log off thinkpad). Thinkpad swaps to the first partition
-# of its 2TB SSD, reformatted with each sync, and not to the workstation's
-# /swapfile (--no-swapfile).
+# network and Bluetooth state, its screen brightness, its machine-id and its
+# log (which also keeps the workstation's log off thinkpad). The brightness is
+# what systemd-backlight saves at shutdown and puts back at boot; the
+# workstation has no backlight and so no such directory, and without the
+# --preserve each sync deleted thinkpad's and left the screen at its maximum.
+# Thinkpad swaps to the first partition of its 2TB SSD, reformatted with each
+# sync, and not to the workstation's /swapfile (--no-swapfile).
 #
 # /data/disk2 is the Kingston card in the SD slot, with /Audio and /Books.
 # After install.sh, never alongside, the T7's own /data/disk2 is mirrored
@@ -147,7 +150,7 @@ view() {
              --target-swap "$SWAP" --no-swapfile \
              --remap /data/disk2="$DISK2" \
              --preserve /etc/netplan --preserve /etc/NetworkManager/system-connections --preserve /var/lib/NetworkManager \
-             --preserve /var/lib/bluetooth \
+             --preserve /var/lib/bluetooth --preserve /var/lib/systemd/backlight \
              --preserve /etc/machine-id --preserve /var/log/journal \
              --update --yes "$@"
 
