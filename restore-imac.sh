@@ -8,8 +8,9 @@ set -euo pipefail
 # install.sh and never alongside (see restore-t7.sh). --preserve
 # keeps what is the iMac's own: its network settings (its Wi-Fi networks and
 # the wired address init-imac.sh wrote), its Bluetooth pairings, its sound
-# card's mixer levels, its machine-id and its log (which also keeps super's
-# log off the iMac), and in the home its display layout and audio devices.
+# card's mixer levels, its screen brightness, its machine-id and its log
+# (which also keeps super's log off the iMac), and in the home its display
+# layout and audio devices.
 # Everything else becomes super's, /home included: what was made on the iMac
 # and is not on super is deleted.
 #
@@ -60,6 +61,7 @@ PRESERVE=(
     /var/lib/NetworkManager
     /var/lib/bluetooth                       # its own adapter, and what is paired with it
     /var/lib/alsa                            # its sound card's mixer levels
+    /var/lib/systemd/backlight               # its screen brightness: super has none, so a sync would delete it
     /etc/machine-id                          # its own, from init-imac.sh
     /var/log/journal                         # its log, filed under that machine-id
     /home/tigran/.config/monitors.xml        # its display layout

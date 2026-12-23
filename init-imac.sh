@@ -82,7 +82,7 @@ ESP_END=258   # MiB: BIOS Boot 1-2, ESP 2-258, as install.sh lays them out
 # What makes the iMac the iMac, and restore-imac.sh preserves, but for the
 # machine-id, which goes to install.sh, and the log, which starts afresh.
 STATE=(/etc/netplan /etc/NetworkManager/system-connections /var/lib/NetworkManager
-       /var/lib/bluetooth /var/lib/alsa
+       /var/lib/bluetooth /var/lib/alsa /var/lib/systemd/backlight
        /home/tigran/.config/monitors.xml /home/tigran/.local/state/wireplumber)
 SAVED=/var/tmp/init-imac-state
 
